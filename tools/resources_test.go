@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -222,11 +223,17 @@ func TestReadResourceApplianceError(t *testing.T) {
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("resource error leaked the appliance errmsg: %v", err)
 	}
+	// resourceResult returns a plain error; the code comes from the SDK
+	// (go-sdk v1.9.1 mcp/shared.go:232), and older SDK versions sent 0.
+	if got := wireCode(t, err); got != jsonrpc.CodeInternalError {
+		t.Errorf("resource error code = %d, want %d", got, jsonrpc.CodeInternalError)
+	}
 }
 
 func TestReadUnknownResource(t *testing.T) {
 	cs, _ := connectResources(t, http.StatusOK, `{"data":[]}`)
-	if _, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "solidserver://nope"}); err == nil {
-		t.Error("expected an error for an unregistered resource URI")
+	_, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "solidserver://nope"})
+	if got := wireCode(t, err); got != jsonrpc.CodeInvalidParams {
+		t.Errorf("unregistered resource URI: code = %d, want %d", got, jsonrpc.CodeInvalidParams)
 	}
 }

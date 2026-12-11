@@ -17,11 +17,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Pinned to match the local toolchain so local runs and CI use the same linter
-  # version, and therefore the same ruleguard behaviour.
-  GOLANGCI_LINT_VERSION: 'v2.15.0'
-
 jobs:
   test:
     name: Build and test
@@ -37,6 +32,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
+          check-latest: true
 
       # Building and vetting on every OS proves the server compiles
       # cross-platform; it ships as a plain static Go binary.
@@ -67,6 +63,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
+          check-latest: true
 
       - name: Test with coverage
         run: go test ./... -coverprofile=coverage.out -covermode=atomic
@@ -90,6 +87,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
+          check-latest: true
 
       # The ruleguard matchers in rules/*.go carry the //go:build ruleguard tag,
       # so a syntax error in one compiles clean under the normal toolchain and
@@ -116,7 +114,9 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          # The same file feeds `task go:lint`, so local and CI lint run the
+          # same version.
+          version-file: .golangci-lint-version
           args: --timeout=5m
 
   image:

@@ -4,6 +4,8 @@ vars:
   BINARY_NAME: solidserver-mcp
   IMAGE_NAME: solidserver-mcp
   CONTAINER_TOOL: podman  # override: CONTAINER_TOOL=docker task image:build
+  GOLANGCI_LINT_VERSION:
+    sh: cat .golangci-lint-version
 
 tasks:
 
@@ -58,9 +60,9 @@ tasks:
       - go vet ./...
 
   go:lint:
-    desc: Run golangci-lint
+    desc: Run the pinned golangci-lint version (.golangci-lint-version)
     cmds:
-      - golangci-lint run
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}} run
 
   go:fmt:
     desc: Format code

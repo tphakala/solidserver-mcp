@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -217,8 +218,8 @@ func TestPromptMissingRequiredArg(t *testing.T) {
 		Name:      promptProvisionHost,
 		Arguments: map[string]string{"space": "corp", "subnet": "192.0.2.0/24", "hostname": "web01"},
 	})
-	if err == nil {
-		t.Error("expected an error when a required prompt argument is missing")
+	if got := wireCode(t, err); got != jsonrpc.CodeInvalidParams {
+		t.Errorf("missing required prompt argument: code = %d, want %d", got, jsonrpc.CodeInvalidParams)
 	}
 }
 
