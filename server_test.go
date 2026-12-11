@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -20,6 +23,27 @@ func newTestMux(t *testing.T) *http.ServeMux {
 	}
 
 	return newHTTPMux(client, slog.New(slog.DiscardHandler), nil, TransportHTTP)
+}
+
+// newFakeUpstreamClient returns a client wired to a TLS server that answers
+// every request with an empty successful list, standing in for a healthy
+// appliance.
+func newFakeUpstreamClient(t *testing.T) *services.APIClientWrapper {
+	t.Helper()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(server.Close)
+
+	host := strings.TrimPrefix(server.URL, "https://")
+	client, err := services.NewSolidServerClient(host, "id", "secret", false)
+	if err != nil {
+		t.Fatalf("NewSolidServerClient: %v", err)
+	}
+	return client
 }
 
 // TestMCPEndpointRejectsCrossOriginPost guards the CSRF protection on /mcp.
@@ -148,18 +172,7 @@ func TestReadyEndpoint(t *testing.T) {
 	})
 
 	t.Run("ready endpoint with healthy mock upstream", func(t *testing.T) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"data":[]}`))
-		}))
-		defer server.Close()
-
-		host := strings.TrimPrefix(server.URL, "https://")
-		client, err := services.NewSolidServerClient(host, "id", "secret", false)
-		if err != nil {
-			t.Fatalf("NewSolidServerClient: %v", err)
-		}
+		client := newFakeUpstreamClient(t)
 
 		mux := newHTTPMux(client, slog.New(slog.DiscardHandler), nil, TransportHTTP)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ready", http.NoBody)
@@ -173,6 +186,43 @@ func TestReadyEndpoint(t *testing.T) {
 			t.Errorf("GET /ready: expected ready status in body %q", body)
 		}
 	})
+}
+
+// TestMCPToolCallOverHTTP runs a tools/call through the real streamable HTTP
+// handler and buildServer, so tool registration and the SDK's HTTP layer are
+// exercised together. The limit is written as 3.0 to cover argument decoding
+// of an integral number on the wire.
+func TestMCPToolCallOverHTTP(t *testing.T) {
+	mux := newHTTPMux(newFakeUpstreamClient(t), slog.New(slog.DiscardHandler), nil, TransportHTTP)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).
+		Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "solidserver_vlan_domain_list",
+		Arguments: json.RawMessage(`{"limit":3.0}`),
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("tool returned an error result: %+v", res.Content)
+	}
+	out, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("StructuredContent = %T, want a JSON object", res.StructuredContent)
+	}
+	// The numeric Go type of a decoded JSON number differs between SDK
+	// versions, so compare the printed value.
+	if got := fmt.Sprint(out["limit"]); got != "3" {
+		t.Errorf("structured limit = %s, want 3", got)
+	}
 }
 
 // The Unix socket transport end-to-end test lives in server_unix_test.go, which

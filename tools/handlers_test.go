@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tphakala/solidserver-mcp/services"
 )
@@ -214,6 +216,17 @@ func connectServer(t *testing.T, register func(s *mcp.Server)) *mcp.ClientSessio
 	t.Cleanup(func() { _ = clientSession.Close() })
 
 	return clientSession
+}
+
+// wireCode returns the JSON-RPC error code a client session received. It fails
+// the test when err is not a JSON-RPC error, which includes a nil err.
+func wireCode(t *testing.T, err error) int64 {
+	t.Helper()
+	we, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok {
+		t.Fatalf("expected a JSON-RPC error, got %T: %v", err, err)
+	}
+	return we.Code
 }
 
 // handlerCase drives one tool handler against the fake appliance. invoke wraps

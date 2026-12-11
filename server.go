@@ -130,7 +130,7 @@ func newHTTPMux(client *services.APIClientWrapper, logger *slog.Logger, g *tools
 	mux.Handle("/mcp", protectedMCPHandler)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, logger, map[string]string{
 			jsonKeyStatus:    "ok",
 			jsonKeyTransport: transportLabel,
 			jsonKeyVersion:   version,
@@ -141,7 +141,7 @@ func newHTTPMux(client *services.APIClientWrapper, logger *slog.Logger, g *tools
 		if client != nil {
 			if err := client.ProbeUpstream(r.Context()); err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, logger, map[string]any{
 					jsonKeyStatus:  "unavailable",
 					"error":        err.Error(),
 					jsonKeyVersion: version,
@@ -149,7 +149,7 @@ func newHTTPMux(client *services.APIClientWrapper, logger *slog.Logger, g *tools
 				return
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		writeJSON(w, logger, map[string]any{
 			jsonKeyStatus:    "ready",
 			jsonKeyTransport: transportLabel,
 			jsonKeyVersion:   version,
@@ -157,6 +157,15 @@ func newHTTPMux(client *services.APIClientWrapper, logger *slog.Logger, g *tools
 	})
 
 	return mux
+}
+
+// writeJSON encodes v as the response body. Every value written here is a
+// string, so Encode can fail only on the write itself (the client went away);
+// the status is already committed by then, so the error is only logged.
+func writeJSON(w http.ResponseWriter, logger *slog.Logger, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		logger.Debug("writing JSON response failed", "error", err)
+	}
 }
 
 // runHTTP starts the MCP server with the Streamable HTTP transport.

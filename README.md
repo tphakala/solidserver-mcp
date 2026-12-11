@@ -235,7 +235,7 @@ Requires Go 1.27.
 
 - **Check** (fmt + vet + lint + test): `task check`
 - **Build**: `task go:build`
-- **Lint**: `task go:lint`
+- **Lint**: `task go:lint` (builds the golangci-lint version pinned in `.golangci-lint-version` on first use)
 - **Format**: `task go:fmt`
 - **Tidy**: `task go:tidy`
 - **Container image**: `task image:build` (override tool: `CONTAINER_TOOL=docker task image:build`)
