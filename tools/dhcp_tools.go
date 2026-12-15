@@ -736,11 +736,7 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 // a future SDK that renames or drops one of these Go fields fails closed at init
 // (a panic) instead of letting a guard query silently match zero rows and fail a
 // protected-member delete open (issue #53); a JSON-tag value change that keeps
-// the field name is caught by TestDhcpGuardFilterColumnsBoundToSDK instead. This
-// binding is applied only to the DHCP guards, whose appliance filter column
-// equals the SDK JSON tag; it is deliberately not applied to the IPAM/DNS
-// resolve guards, whose filter columns do not all match their response tags (for
-// example the network filter site_name vs the response tag space_name). The
+// the field name is caught by TestFilterColumnsBoundToSDK instead. The
 // scope columns come from the scope-list model and the static columns from the
 // static-list model, matching what each guard's member query filters against.
 var (

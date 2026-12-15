@@ -1314,14 +1314,14 @@ func TestGuardrails_ProtectedObjectRefusal(t *testing.T) {
 	testProtectedZoneRefusal(t, g, logger)
 }
 
-// TestDhcpGuardFilterColumnsBoundToSDK pins the filter columns the DHCP
-// delete guards query on to the exact SOLIDserver column names. The values are
-// derived from the SDK model JSON tags (see sdsColumn), so sdsColumn already
-// panics at init if a field is renamed or dropped; this test additionally
-// catches a JSON-tag value change that keeps the Go field name (which would not
-// panic) but would make a guard's member query match zero rows and fail a
-// protected-member delete open (issue #53).
-func TestDhcpGuardFilterColumnsBoundToSDK(t *testing.T) {
+// TestFilterColumnsBoundToSDK pins the WHERE columns derived from the SDK model
+// JSON tags (see sdsColumn) to the exact SOLIDserver column names. sdsColumn
+// already panics at init if a field is renamed or dropped; this test
+// additionally catches a JSON-tag value change that keeps the Go field name
+// (which would not panic) but would make a DHCP guard's member query match zero
+// rows and fail a protected-member delete open (issue #53), or send an IPAM list
+// a column the appliance rejects with HTTP 400 (issues #56 and #74).
+func TestFilterColumnsBoundToSDK(t *testing.T) {
 	cases := []struct {
 		name string
 		got  string
@@ -1332,6 +1332,12 @@ func TestDhcpGuardFilterColumnsBoundToSDK(t *testing.T) {
 		{"scope shared network", dhcpScopeSharedNetworkColumn, "sharednetwork_name"},
 		{"static server", dhcpStaticServerColumn, "server_name"},
 		{"static group", dhcpStaticGroupColumn, "group_name"},
+		{"network space", ipamNetworkSpaceColumn, "space_name"},
+		{"network start", ipamNetworkStartColumn, "network_start_hostaddr"},
+		{"network terminal", ipamNetworkTerminalColumn, "network_is_terminal"},
+		{"address space", ipamAddressSpaceColumn, "space_name"},
+		{"address network start", ipamAddressNetworkStartColumn, "network_start_hostaddr"},
+		{"address type", ipamAddressTypeColumn, "address_type"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

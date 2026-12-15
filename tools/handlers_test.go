@@ -592,8 +592,10 @@ func TestIPCreateNoFreeAddress(t *testing.T) {
 	if !res.IsError {
 		t.Fatal("expected an error result when the subnet has no free address")
 	}
-	if !strings.Contains(resultText(res), "no free IP found") {
-		t.Errorf("error text does not explain the cause: %s", resultText(res))
+	for _, want := range []string{"no free IP found", "subnet must be the first address"} {
+		if !strings.Contains(resultText(res), want) {
+			t.Errorf("error text %q does not contain %q", resultText(res), want)
+		}
 	}
 	if fake.count() != 1 {
 		t.Errorf("expected only the lookup call, got %d request(s); an allocation must not be attempted", fake.count())
@@ -1034,5 +1036,58 @@ func TestListOutputsGuaranteeArraysAndPagination(t *testing.T) {
 	}
 	if !strings.Contains(text, `"data": []`) {
 		t.Errorf("output should contain empty JSON array: %s", text)
+	}
+}
+
+// TestIPAMListWhereColumns pins the WHERE clauses the IPAM handlers send to
+// the v2.0 network and address list services. Those services accept only their
+// own output parameters as filter columns; the classic names site_name,
+// parent_subnet_addr and is_free made the appliance answer HTTP 400 (issues #56
+// and #74).
+func TestIPAMListWhereColumns(t *testing.T) {
+	l := testLogger()
+	const netList = "/api/v2.0/ipam/network/list"
+	const wantFree = "network_start_hostaddr='192.0.2.0' AND address_type='free' AND space_name='corp'"
+
+	cases := []struct {
+		name string
+		path string
+		want string
+		call func(ctx context.Context, c *services.APIClientWrapper)
+	}{
+		{"subnet_list", netList, "space_name='corp'", func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = subnetListHandler(c, l)(ctx, nil, SubnetListInput{Space: "corp"})
+		}},
+		{"subnet_info by CIDR and space", netList,
+			"network_start_hostaddr='10.0.0.0' AND network_is_terminal='1' AND space_name='corp'",
+			func(ctx context.Context, c *services.APIClientWrapper) {
+				_, _, _ = subnetInfoHandler(c, l)(ctx, nil, SubnetInfoInput{CIDR: "10.0.0.0/24", Space: "corp"})
+			}},
+		{"subnet_delete extent guard", netList, "network_start_hostaddr='10.0.0.0' AND space_name='corp'",
+			func(ctx context.Context, c *services.APIClientWrapper) {
+				g := &Guardrails{ProtectedSubnets: []string{"172.16.0.0/12"}}
+				_, _, _ = subnetDeleteHandler(c, l, g)(ctx, nil, SubnetDeleteInput{Space: "corp", Address: "10.0.0.0"})
+			}},
+		{"ip_list", pathAddrList, "space_name='corp'", func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipListHandler(c, l)(ctx, nil, IPListInput{Space: "corp"})
+		}},
+		{"ip_find_free", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipFindFreeHandler(c, l)(ctx, nil, IPFindFreeInput{Space: "corp", Subnet: testSubnet})
+		}},
+		{"ip_find_free canonicalizes a padded subnet", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipFindFreeHandler(c, l)(ctx, nil, IPFindFreeInput{Space: "corp", Subnet: " 192.0.2.0 "})
+		}},
+		{"ip_create without hostaddr", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipCreateHandler(c, l, nil)(ctx, nil, IPCreateInput{Space: "corp", Subnet: testSubnet})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+			tc.call(t.Context(), client)
+			if got := resolveWhere(t, fake, tc.path); got != tc.want {
+				t.Errorf("where on %s = %q, want %q", tc.path, got, tc.want)
+			}
+		})
 	}
 }
