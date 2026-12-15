@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"strings"
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,10 +22,14 @@ var (
 )
 
 // freeAddressWhere filters the address list to the free rows of the subnet that
-// starts at subnet, in space. A free row (address_type 'free') stands for a run
+// starts at subnet, in space. A subnet that parses as an address is sent in its
+// canonical form, the form the appliance stores network_start_hostaddr in. A free row (address_type 'free') stands for a run
 // of unassigned addresses: address_hostaddr is its first address and
 // free_scope_size its length.
 func freeAddressWhere(space, subnet string) string {
+	if addr, err := netip.ParseAddr(strings.TrimSpace(subnet)); err == nil {
+		subnet = addr.String()
+	}
 	return fmt.Sprintf("%s='%s' AND %s='free' AND %s='%s'",
 		ipamAddressNetworkStartColumn, EscapeWhereValue(subnet),
 		ipamAddressTypeColumn,
@@ -46,7 +52,7 @@ type IPDeleteInput struct {
 
 type IPFindFreeInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
-	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0)."`
+	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). Any other address matches no subnet and returns no rows."`
 	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses starting at address_hostaddr; free_scope_size is its length."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
@@ -217,7 +223,7 @@ func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, spa
 		return nil, fmt.Errorf("finding free IP in subnet %s: %s", subnet, fenceUntrusted(formatAPIError(apiErr, httpResp)))
 	}
 	if listResp == nil || len(listResp.Data) == 0 {
-		return nil, fmt.Errorf("no free IP found in subnet: %s", subnet)
+		return nil, fmt.Errorf("no free IP found in subnet: %s (subnet must be the first address of a subnet in space %s)", subnet, space)
 	}
 
 	firstFree := listResp.Data[0].AddressHostaddr

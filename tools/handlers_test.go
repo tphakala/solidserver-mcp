@@ -1069,6 +1069,9 @@ func TestIPAMListWhereColumns(t *testing.T) {
 		{"ip_find_free", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
 			_, _, _ = ipFindFreeHandler(c, l)(ctx, nil, IPFindFreeInput{Space: "corp", Subnet: testSubnet})
 		}},
+		{"ip_find_free canonicalizes a padded subnet", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipFindFreeHandler(c, l)(ctx, nil, IPFindFreeInput{Space: "corp", Subnet: " 192.0.2.0 "})
+		}},
 		{"ip_create without hostaddr", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
 			_, _, _ = ipCreateHandler(c, l, nil)(ctx, nil, IPCreateInput{Space: "corp", Subnet: testSubnet})
 		}},
