@@ -592,8 +592,10 @@ func TestIPCreateNoFreeAddress(t *testing.T) {
 	if !res.IsError {
 		t.Fatal("expected an error result when the subnet has no free address")
 	}
-	if !strings.Contains(resultText(res), "no free IP found") {
-		t.Errorf("error text does not explain the cause: %s", resultText(res))
+	for _, want := range []string{"no free IP found", "subnet must be the first address"} {
+		if !strings.Contains(resultText(res), want) {
+			t.Errorf("error text %q does not contain %q", resultText(res), want)
+		}
 	}
 	if fake.count() != 1 {
 		t.Errorf("expected only the lookup call, got %d request(s); an allocation must not be attempted", fake.count())
