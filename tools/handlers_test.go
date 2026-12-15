@@ -1066,6 +1066,9 @@ func TestIPAMListWhereColumns(t *testing.T) {
 				g := &Guardrails{ProtectedSubnets: []string{"172.16.0.0/12"}}
 				_, _, _ = subnetDeleteHandler(c, l, g)(ctx, nil, SubnetDeleteInput{Space: "corp", Address: "10.0.0.0"})
 			}},
+		{"ip_list", pathAddrList, "space_name='corp'", func(ctx context.Context, c *services.APIClientWrapper) {
+			_, _, _ = ipListHandler(c, l)(ctx, nil, IPListInput{Space: "corp"})
+		}},
 		{"ip_find_free", pathAddrList, wantFree, func(ctx context.Context, c *services.APIClientWrapper) {
 			_, _, _ = ipFindFreeHandler(c, l)(ctx, nil, IPFindFreeInput{Space: "corp", Subnet: testSubnet})
 		}},
