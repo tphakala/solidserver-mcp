@@ -11,11 +11,8 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
-// IPAM address list WHERE columns, bound to the SDK address-list model via
-// sdsColumn. The v2.0 address/list where clause accepts the service's output
-// parameters, which are these JSON tags; the classic columns parent_subnet_addr
-// and is_free are not among them and the appliance rejects them with HTTP 400
-// (issue #74).
+// IPAM address list WHERE columns, bound to the SDK address-list model (see
+// sdsColumn).
 var (
 	ipamAddressSpaceColumn        = sdsColumn[sdsclient.DataInnerIpamAddressData]("SpaceName")
 	ipamAddressNetworkStartColumn = sdsColumn[sdsclient.DataInnerIpamAddressData]("NetworkStartHostaddr")
@@ -210,9 +207,8 @@ func validateIPCreateInput(in *IPCreateInput) error {
 
 func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (*string, error) {
 	authCtx := client.AuthContext(ctx)
-	where := freeAddressWhere(space, subnet)
 	logger.Debug("searching for free IP", "subnet", subnet, "space", space)
-	listReq := client.IpamAPI.IpamAddressList(authCtx).Where(where).Limit(1)
+	listReq := client.IpamAPI.IpamAddressList(authCtx).Where(freeAddressWhere(space, subnet)).Limit(1)
 	listResp, httpResp, apiErr := listReq.Execute()
 	closeBody(httpResp)
 	if apiErr != nil {

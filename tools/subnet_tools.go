@@ -14,10 +14,8 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
-// IPAM network list WHERE columns, bound to the SDK network-list model via
-// sdsColumn. The v2.0 network/list where clause accepts the service's output
-// parameters, which are these JSON tags; the classic column site_name is not
-// one of them and the appliance rejects it with HTTP 400 (issue #56).
+// IPAM network list WHERE columns, bound to the SDK network-list model (see
+// sdsColumn).
 var (
 	ipamNetworkSpaceColumn    = sdsColumn[sdsclient.DataInnerIpamNetworkData]("SpaceName")
 	ipamNetworkStartColumn    = sdsColumn[sdsclient.DataInnerIpamNetworkData]("NetworkStartHostaddr")

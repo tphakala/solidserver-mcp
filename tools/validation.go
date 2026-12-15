@@ -466,8 +466,10 @@ func EscapeWhereValue(s string) string {
 // output parameters in the where clause (SOLIDserver 8.4 OpenAPI spec, the
 // where parameter of each */list service), and those output parameters are the
 // SDK response JSON tags, so the tag of the model a list service returns is a
-// valid filter column for that service. Call it only from package-level var
-// initializers. T must be a struct type.
+// valid filter column for that service. Classic column names that are not
+// output parameters, such as site_name, parent_subnet_addr and is_free, make the
+// appliance answer HTTP 400. Call it only from package-level var initializers.
+// T must be a struct type.
 //
 // If a future SDK renames or drops the Go field, this panics at package init
 // rather than letting a delete guard's member query silently match zero rows and

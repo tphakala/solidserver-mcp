@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1038,19 +1037,6 @@ func TestListOutputsGuaranteeArraysAndPagination(t *testing.T) {
 	}
 }
 
-// lastWhere returns the where query of the most recent request to path, or ""
-// if path was not called.
-func (f *fakeAppliance) lastWhere(path string) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, r := range slices.Backward(f.requests) {
-		if r.path == path {
-			return r.query.Get("where")
-		}
-	}
-	return ""
-}
-
 // TestIPAMListWhereColumns pins the WHERE clauses the IPAM handlers send to
 // the v2.0 network and address list services. Those services accept only their
 // own output parameters as filter columns; the classic names site_name,
@@ -1091,7 +1077,7 @@ func TestIPAMListWhereColumns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
 			tc.call(t.Context(), client)
-			if got := fake.lastWhere(tc.path); got != tc.want {
+			if got := resolveWhere(t, fake, tc.path); got != tc.want {
 				t.Errorf("where on %s = %q, want %q", tc.path, got, tc.want)
 			}
 		})
