@@ -11,10 +11,32 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
+// IPAM address list WHERE columns, bound to the SDK address-list model via
+// sdsColumn. The v2.0 address/list where clause accepts the service's output
+// parameters, which are these JSON tags; the classic columns parent_subnet_addr
+// and is_free are not among them and the appliance rejects them with HTTP 400
+// (issue #74).
+var (
+	ipamAddressSpaceColumn        = sdsColumn[sdsclient.DataInnerIpamAddressData]("SpaceName")
+	ipamAddressNetworkStartColumn = sdsColumn[sdsclient.DataInnerIpamAddressData]("NetworkStartHostaddr")
+	ipamAddressTypeColumn         = sdsColumn[sdsclient.DataInnerIpamAddressData]("AddressType")
+)
+
+// freeAddressWhere filters the address list to the free rows of the subnet that
+// starts at subnet, in space. A free row (address_type 'free') stands for a run
+// of unassigned addresses: address_hostaddr is its first address and
+// free_scope_size its length.
+func freeAddressWhere(space, subnet string) string {
+	return fmt.Sprintf("%s='%s' AND %s='free' AND %s='%s'",
+		ipamAddressNetworkStartColumn, EscapeWhereValue(subnet),
+		ipamAddressTypeColumn,
+		ipamAddressSpaceColumn, EscapeWhereValue(space))
+}
+
 // IPAM Input Structs
 type IPCreateInput struct {
 	Space    string `json:"space" jsonschema:"The name of the space."`
-	Subnet   string `json:"subnet" jsonschema:"The address of the subnet."`
+	Subnet   string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0)."`
 	Hostaddr string `json:"hostaddr,omitempty" jsonschema:"Specific IP address to allocate (optional)."`
 	Name     string `json:"name,omitempty" jsonschema:"The name to associate with the IP address."`
 	Mac      string `json:"mac,omitempty" jsonschema:"The MAC address to associate with the IP address."`
@@ -27,8 +49,8 @@ type IPDeleteInput struct {
 
 type IPFindFreeInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
-	Subnet string `json:"subnet" jsonschema:"The address of the subnet."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free IPs to return (default 10)."`
+	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses starting at address_hostaddr; free_scope_size is its length."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -109,7 +131,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"appliance state. Use this to inspect what is free before allocating with " +
 			"solidserver_ip_create, or when deciding whether a subnet has enough capacity left for " +
 			"new hosts. Use solidserver_ip_list instead when you need to see the addresses already " +
-			"taken. Returns the free address as JSON.",
+			"taken. Returns the free address ranges as JSON.",
 	}, ipFindFreeHandler(client, logger))
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -188,8 +210,7 @@ func validateIPCreateInput(in *IPCreateInput) error {
 
 func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (*string, error) {
 	authCtx := client.AuthContext(ctx)
-	where := fmt.Sprintf("parent_subnet_addr='%s' AND is_free='1' AND space_name='%s'",
-		EscapeWhereValue(subnet), EscapeWhereValue(space))
+	where := freeAddressWhere(space, subnet)
 	logger.Debug("searching for free IP", "subnet", subnet, "space", space)
 	listReq := client.IpamAPI.IpamAddressList(authCtx).Where(where).Limit(1)
 	listResp, httpResp, apiErr := listReq.Execute()
@@ -452,11 +473,9 @@ func ipFindFreeHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 		opts := ListOptions{Limit: limit, Offset: in.Offset}
 		return commonListHandler(ctx, opts, logger, "solidserver_ip_find_free",
 			func(c context.Context, _ string, limit, offset int32) ([]sdsclient.DataInnerIpamAddressData, *http.Response, error) {
-				where := fmt.Sprintf("parent_subnet_addr='%s' AND is_free='1' AND space_name='%s'",
-					EscapeWhereValue(in.Subnet), EscapeWhereValue(in.Space))
 				authCtx := client.AuthContext(c)
 				req := client.IpamAPI.IpamAddressList(authCtx).
-					Where(where).
+					Where(freeAddressWhere(in.Space, in.Subnet)).
 					Limit(limit).
 					Offset(offset)
 				resp, httpResp, apiErr := req.Execute()
@@ -482,7 +501,7 @@ func ipListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(
 		opts := ListOptions{Where: in.Where, Limit: in.Limit, Offset: in.Offset}
 		return commonListHandler(ctx, opts, logger, "solidserver_ip_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerIpamAddressData, *http.Response, error) {
-				w := CombineWhereClause(fmt.Sprintf("space_name='%s'", EscapeWhereValue(in.Space)), where)
+				w := CombineWhereClause(fmt.Sprintf("%s='%s'", ipamAddressSpaceColumn, EscapeWhereValue(in.Space)), where)
 				authCtx := client.AuthContext(c)
 				req := client.IpamAPI.IpamAddressList(authCtx).
 					Where(w).

@@ -14,6 +14,16 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
+// IPAM network list WHERE columns, bound to the SDK network-list model via
+// sdsColumn. The v2.0 network/list where clause accepts the service's output
+// parameters, which are these JSON tags; the classic column site_name is not
+// one of them and the appliance rejects it with HTTP 400 (issue #56).
+var (
+	ipamNetworkSpaceColumn    = sdsColumn[sdsclient.DataInnerIpamNetworkData]("SpaceName")
+	ipamNetworkStartColumn    = sdsColumn[sdsclient.DataInnerIpamNetworkData]("NetworkStartHostaddr")
+	ipamNetworkTerminalColumn = sdsColumn[sdsclient.DataInnerIpamNetworkData]("NetworkIsTerminal")
+)
+
 // Subnet Input Structs
 type SubnetListInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
@@ -200,7 +210,7 @@ func subnetListHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerIpamNetworkData, *http.Response, error) {
 				fixed := ""
 				if in.Space != "" {
-					fixed = fmt.Sprintf("site_name='%s'", EscapeWhereValue(in.Space))
+					fixed = fmt.Sprintf("%s='%s'", ipamNetworkSpaceColumn, EscapeWhereValue(in.Space))
 				}
 				w := CombineWhereClause(fixed, where)
 				authCtx := client.AuthContext(c)
@@ -237,9 +247,10 @@ func resolveSubnetIDByCIDR(ctx context.Context, client *services.APIClientWrappe
 	prefix = prefix.Masked()
 	startAddr := prefix.Addr().String()
 
-	fixed := fmt.Sprintf("network_start_hostaddr='%s' AND network_is_terminal='1'", EscapeWhereValue(startAddr))
+	fixed := fmt.Sprintf("%s='%s' AND %s='1'",
+		ipamNetworkStartColumn, EscapeWhereValue(startAddr), ipamNetworkTerminalColumn)
 	if space != "" {
-		fixed = fmt.Sprintf("%s AND site_name='%s'", fixed, EscapeWhereValue(space))
+		fixed = fmt.Sprintf("%s AND %s='%s'", fixed, ipamNetworkSpaceColumn, EscapeWhereValue(space))
 	}
 
 	logger.Info("resolving subnet by CIDR", "cidr", cidr, "space", space)
@@ -640,9 +651,9 @@ func lookupSubnetExtents(ctx context.Context, client *services.APIClientWrapper,
 		// Unparseable address is left to validation; nothing to resolve.
 		return nil, nil
 	}
-	fixed := fmt.Sprintf("network_start_hostaddr='%s'", EscapeWhereValue(startAddr.String()))
+	fixed := fmt.Sprintf("%s='%s'", ipamNetworkStartColumn, EscapeWhereValue(startAddr.String()))
 	if space != "" {
-		fixed = fmt.Sprintf("%s AND site_name='%s'", fixed, EscapeWhereValue(space))
+		fixed = fmt.Sprintf("%s AND %s='%s'", fixed, ipamNetworkSpaceColumn, EscapeWhereValue(space))
 	}
 	authCtx := client.AuthContext(ctx)
 	resp, httpResp, apiErr := client.IpamAPI.IpamNetworkList(authCtx).Where(fixed).Limit(maxListLimit).Execute()

@@ -461,20 +461,19 @@ func EscapeWhereValue(s string) string {
 }
 
 // sdsColumn returns the SOLIDserver filter column (the JSON tag) that SDK model
-// T uses for its struct field goField, so the DHCP delete-guard WHERE clauses
-// bind to the SDK model instead of a bare string literal. It is used only from
-// the package-level var initializers in dhcp_tools.go, and only for columns
-// whose appliance filter name equals the SDK response JSON tag. That equivalence
-// holds for the DHCP guard columns but is NOT a general property of the API (for
-// example, the IPAM network filter column site_name has no matching JSON tag,
-// whose field is space_name), so this is not a blanket "derive any WHERE column
-// from the SDK" helper. T must be a struct type.
+// T uses for its struct field goField, so a WHERE clause binds to the SDK model
+// instead of a bare string literal. The v2.0 list services accept any of their
+// output parameters in the where clause (SOLIDserver 8.4 OpenAPI spec, the
+// where parameter of each */list service), and those output parameters are the
+// SDK response JSON tags, so the tag of the model a list service returns is a
+// valid filter column for that service. Call it only from package-level var
+// initializers. T must be a struct type.
 //
 // If a future SDK renames or drops the Go field, this panics at package init
 // rather than letting a delete guard's member query silently match zero rows and
 // fail a protected-member delete open (issue #53); a panic aborts startup, which
 // is fail-closed. A JSON-tag value change that keeps the Go field name does not
-// panic and is caught by TestDhcpGuardFilterColumnsBoundToSDK instead.
+// panic and is caught by TestFilterColumnsBoundToSDK instead.
 func sdsColumn[T any](goField string) string {
 	t := reflect.TypeFor[T]()
 	f, ok := t.FieldByName(goField)
