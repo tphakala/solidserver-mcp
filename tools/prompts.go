@@ -138,8 +138,8 @@ func provisionHostPrompt(logger *slog.Logger) mcp.PromptHandler {
 		fmt.Fprintf(&b, "Provision host %q in space %q, subnet %q, DNS zone %q. Work through these steps and confirm each before the next.\n\n", hostname, space, subnet, zone)
 		fmt.Fprintf(&b, "1. Confirm the space exists: call solidserver_space_list and check %q is present.\n", space)
 		fmt.Fprintf(&b, "2. Locate the subnet: call solidserver_subnet_list (optionally scoped to the space) to find %q, then solidserver_subnet_info on its ID to confirm there is free capacity.\n", subnet)
-		b.WriteString("3. Pick a free address: call solidserver_ip_find_free for the subnet.\n")
-		fmt.Fprintf(&b, "4. Allocate it: call solidserver_ip_create for %q in space %q with the address from step 3.\n", hostname, space)
+		b.WriteString("3. Pick a free address: call solidserver_ip_find_free with the subnet's first address (its network_start_hostaddr from step 2).\n")
+		fmt.Fprintf(&b, "4. Allocate it: call solidserver_ip_create for %q in space %q with the address from step 3 and the same subnet first address.\n", hostname, space)
 		fmt.Fprintf(&b, "5. Register DNS: call solidserver_dns_record_create for an A/AAAA record named %q in zone %q pointing at the allocated address.\n", hostname, zone)
 		if mac != "" && dhcpServer != "" {
 			fmt.Fprintf(&b, "6. Pin the reservation: call solidserver_dhcp_static_add on server %q binding the allocated address to MAC %q. Prefer an address outside the dynamic range (check solidserver_dhcp_range_list).\n", dhcpServer, mac)

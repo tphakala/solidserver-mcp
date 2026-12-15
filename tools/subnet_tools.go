@@ -25,7 +25,7 @@ var (
 // Subnet Input Structs
 type SubnetListInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
-	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering (e.g., \"subnet_name LIKE 'lan%'\")."`
+	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering (e.g., \"network_name LIKE 'lan%'\")."`
 	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }

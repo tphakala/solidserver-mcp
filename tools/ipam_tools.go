@@ -22,10 +22,10 @@ var (
 )
 
 // freeAddressWhere filters the address list to the free rows of the subnet that
-// starts at subnet, in space. A subnet that parses as an address is sent in its
-// canonical form, the form the appliance stores network_start_hostaddr in. A free row (address_type 'free') stands for a run
-// of unassigned addresses: address_hostaddr is its first address and
-// free_scope_size its length.
+// starts at subnet, in space. A subnet that parses as an address is trimmed and
+// sent in canonical form. In the 8.4 API spec a free row (address_type 'free')
+// stands for a run of unassigned addresses, bounded by free_start_address_addr
+// and free_end_address_addr (hex) and counted by free_scope_size.
 func freeAddressWhere(space, subnet string) string {
 	if addr, err := netip.ParseAddr(strings.TrimSpace(subnet)); err == nil {
 		subnet = addr.String()
@@ -53,7 +53,7 @@ type IPDeleteInput struct {
 type IPFindFreeInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
 	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). Any other address matches no subnet and returns no rows."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses starting at address_hostaddr; free_scope_size is its length."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses: address_hostaddr is the address to allocate and free_scope_size the run length."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -128,9 +128,9 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "solidserver_ip_find_free",
-		Title:       "Find the next available IP address",
-		Annotations: readOnlyTool("Find the next available IP address"),
-		Description: "Finds the first available unallocated address in a subnet without modifying " +
+		Title:       "Find free IP address ranges",
+		Annotations: readOnlyTool("Find free IP address ranges"),
+		Description: "Lists the unallocated addresses in a subnet, as runs of free addresses, without modifying " +
 			"appliance state. Use this to inspect what is free before allocating with " +
 			"solidserver_ip_create, or when deciding whether a subnet has enough capacity left for " +
 			"new hosts. Use solidserver_ip_list instead when you need to see the addresses already " +
@@ -226,6 +226,9 @@ func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, spa
 		return nil, fmt.Errorf("no free IP found in subnet: %s (subnet must be the first address of a subnet in space %s)", subnet, space)
 	}
 
+	// address_hostaddr of a free row is taken as the run's first address. NOT
+	// MEASURED against an appliance: the 8.4 spec names free_start_address_addr
+	// (hex) as the run start.
 	firstFree := listResp.Data[0].AddressHostaddr
 	if firstFree == nil {
 		return nil, fmt.Errorf("found IP entry in subnet %s but it has no address", subnet)
