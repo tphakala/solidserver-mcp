@@ -2,10 +2,12 @@ package tools
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
@@ -39,7 +41,7 @@ func freeAddressWhere(space, subnet string) string {
 // IPAM Input Structs
 type IPCreateInput struct {
 	Space    string `json:"space" jsonschema:"The name of the space."`
-	Subnet   string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0)."`
+	Subnet   string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). IPv4 only when hostaddr is omitted: the free-address lookup does not cover IPv6 subnets."`
 	Hostaddr string `json:"hostaddr,omitempty" jsonschema:"Specific IP address to allocate (optional)."`
 	Name     string `json:"name,omitempty" jsonschema:"The name to associate with the IP address."`
 	Mac      string `json:"mac,omitempty" jsonschema:"The MAC address to associate with the IP address."`
@@ -52,8 +54,8 @@ type IPDeleteInput struct {
 
 type IPFindFreeInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
-	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). Any other address matches no subnet and returns no rows."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses: address_hostaddr is the address to allocate and free_scope_size the run length."`
+	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). Any other address matches no subnet and returns no rows. IPv4 only; IPv6 subnets are not supported."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses: address_hostaddr, when set, is taken as the address to allocate; free_start_address_addr and free_end_address_addr give the run bounds in hexadecimal, and free_scope_size the run length."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -94,7 +96,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 		Title:       "Allocate an IP address",
 		Annotations: additiveTool("Allocate an IP address"),
 		Description: "Reserves an address in a subnet and records it against a hostname. Omit " +
-			"hostaddr to take the next free address, or pass one to claim a specific address. This " +
+			"hostaddr to take the next free address (IPv4 subnets only), or pass one to claim a specific address. This " +
 			"is the tool that actually takes an address out of the pool: prefer " +
 			"solidserver_ip_find_free when you only want to see what is available, since that " +
 			"reserves nothing. Two callers racing for the next free address can be handed different " +
@@ -130,7 +132,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 		Name:        "solidserver_ip_find_free",
 		Title:       "Find free IP address ranges",
 		Annotations: readOnlyTool("Find free IP address ranges"),
-		Description: "Lists the unallocated addresses in a subnet, as runs of free addresses, without modifying " +
+		Description: "Lists the unallocated addresses in an IPv4 subnet, as runs of free addresses, without modifying " +
 			"appliance state. Use this to inspect what is free before allocating with " +
 			"solidserver_ip_create, or when deciding whether a subnet has enough capacity left for " +
 			"new hosts. Use solidserver_ip_list instead when you need to see the addresses already " +
@@ -175,7 +177,8 @@ func buildIPAddressAddInput(ctx context.Context, client *services.APIClientWrapp
 		if err != nil {
 			return input, err
 		}
-		input.AddressHostaddr = freeIP
+		ip := freeIP.String()
+		input.AddressHostaddr = &ip
 	}
 	if in.Name != "" {
 		input.AddressName = &in.Name
@@ -186,14 +189,31 @@ func buildIPAddressAddInput(ctx context.Context, client *services.APIClientWrapp
 	return input, nil
 }
 
+// validateFreeLookupSubnet checks a subnet for the free-address lookup, which
+// only queries the IPv4 address list. IPv6 and IPv4-mapped IPv6 input would
+// match no rows there, so it is refused up front.
+func validateFreeLookupSubnet(subnet string) error {
+	if err := ValidateIP(subnet, "subnet"); err != nil {
+		return err
+	}
+	if addr, _ := netip.ParseAddr(strings.TrimSpace(subnet)); !addr.Is4() {
+		return fmt.Errorf("subnet %q is not an IPv4 address: the free-address lookup supports IPv4 subnets only (IPv6 and IPv4-mapped IPv6 are not supported)", subnet)
+	}
+	return nil
+}
+
 func validateIPCreateInput(in *IPCreateInput) error {
 	if err := ValidateRequiredString(in.Space, "space"); err != nil {
 		return err
 	}
-	if err := ValidateIP(in.Subnet, "subnet"); err != nil {
-		return err
-	}
-	if in.Hostaddr != "" {
+	if in.Hostaddr == "" {
+		if err := validateFreeLookupSubnet(in.Subnet); err != nil {
+			return err
+		}
+	} else {
+		if err := ValidateIP(in.Subnet, "subnet"); err != nil {
+			return err
+		}
 		if err := ValidateIP(in.Hostaddr, "hostaddr"); err != nil {
 			return err
 		}
@@ -211,7 +231,49 @@ func validateIPCreateInput(in *IPCreateInput) error {
 	return nil
 }
 
-func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (*string, error) {
+// parseHexIPv4 decodes the big-endian hex form the appliance uses for address
+// columns (for example "0a050000" for 10.5.0.0). A nil or malformed value
+// reports false.
+func parseHexIPv4(s *string) (netip.Addr, bool) {
+	if s == nil {
+		return netip.Addr{}, false
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(*s), 16, 32)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], uint32(n))
+	return netip.AddrFrom4(b), true
+}
+
+// freeRowStart returns the first address of a free row in subnet, and the name
+// of the field it came from. address_hostaddr is used when it is an IPv4
+// address. Otherwise free_start_address_addr (hex) is decoded, and trusted only
+// when the same decoder turns the row's network_start_address_addr into subnet:
+// the lookup filters on network_start_hostaddr = subnet, so a mismatch means the
+// hex is not in the byte order assumed here.
+func freeRowStart(row *sdsclient.DataInnerIpamAddressData, subnet netip.Addr) (netip.Addr, string, error) {
+	if row.AddressHostaddr != nil {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(*row.AddressHostaddr)); err == nil && addr.Is4() {
+			return addr, "address_hostaddr", nil
+		}
+	}
+	start, ok := parseHexIPv4(row.FreeStartAddressAddr)
+	if !ok {
+		return netip.Addr{}, "", fmt.Errorf("found a free row in subnet %s but neither address_hostaddr nor free_start_address_addr holds a usable IPv4 address", subnet)
+	}
+	network, ok := parseHexIPv4(row.NetworkStartAddressAddr)
+	if !ok {
+		return netip.Addr{}, "", fmt.Errorf("found a free row in subnet %s but cannot verify free_start_address_addr: network_start_address_addr is missing or not hexadecimal", subnet)
+	}
+	if network != subnet {
+		return netip.Addr{}, "", fmt.Errorf("found a free row in subnet %s but its hex address fields do not decode as expected (network_start_address_addr gives %s); the byte order may differ, so free_start_address_addr is not used", subnet, network)
+	}
+	return start, "free_start_address_addr", nil
+}
+
+func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (netip.Addr, error) {
 	authCtx := client.AuthContext(ctx)
 	logger.Debug("searching for free IP", "subnet", subnet, "space", space)
 	listReq := client.IpamAPI.IpamAddressList(authCtx).Where(freeAddressWhere(space, subnet)).Limit(1)
@@ -220,20 +282,25 @@ func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, spa
 	if apiErr != nil {
 		// This error is surfaced to the model via an unfenced errorResult, so the
 		// appliance-derived portion is fenced here at its source.
-		return nil, fmt.Errorf("finding free IP in subnet %s: %s", subnet, fenceUntrusted(formatAPIError(apiErr, httpResp)))
+		return netip.Addr{}, fmt.Errorf("finding free IP in subnet %s: %s", subnet, fenceUntrusted(formatAPIError(apiErr, httpResp)))
 	}
 	if listResp == nil || len(listResp.Data) == 0 {
-		return nil, fmt.Errorf("no free IP found in subnet: %s (subnet must be the first address of a subnet in space %s)", subnet, space)
+		return netip.Addr{}, fmt.Errorf("no free IP found in subnet: %s (subnet must be the first address of a subnet in space %s)", subnet, space)
 	}
 
-	// address_hostaddr of a free row is taken as the run's first address. NOT
-	// MEASURED against an appliance: the 8.4 spec names free_start_address_addr
-	// (hex) as the run start.
-	firstFree := listResp.Data[0].AddressHostaddr
-	if firstFree == nil {
-		return nil, fmt.Errorf("found IP entry in subnet %s but it has no address", subnet)
+	// address_hostaddr is taken as the run start when it is an IPv4 address;
+	// otherwise free_start_address_addr (hex, the run's first address per the 8.4
+	// spec) is decoded, after checking the decoder against the row's
+	// network_start_address_addr. Which field an 8.4 appliance fills on a free row
+	// is NOT MEASURED.
+	// subnet was validated by the caller; were it not, the zero address would fail
+	// the hex calibration and the row would be refused.
+	subnetAddr, _ := netip.ParseAddr(strings.TrimSpace(subnet))
+	firstFree, field, err := freeRowStart(&listResp.Data[0], subnetAddr)
+	if err != nil {
+		return netip.Addr{}, err
 	}
-	logger.Debug("found free IP", "ip", *firstFree)
+	logger.Debug("found free IP", "ip", firstFree.String(), "field", field)
 	return firstFree, nil
 }
 
@@ -467,7 +534,7 @@ func ipFindFreeHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 		if err := ValidateRequiredString(in.Space, "space"); err != nil {
 			return validationErrorResult(err, emptyOut)
 		}
-		if err := ValidateIP(in.Subnet, "subnet"); err != nil {
+		if err := validateFreeLookupSubnet(in.Subnet); err != nil {
 			return validationErrorResult(err, emptyOut)
 		}
 

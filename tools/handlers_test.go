@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +50,7 @@ type recordedRequest struct {
 	method string
 	path   string
 	query  url.Values
+	body   string
 }
 
 // newFakeAppliance starts a TLS test server returning the given status and body
@@ -57,11 +60,13 @@ func newFakeAppliance(t *testing.T, status int, body string) (*services.APIClien
 
 	fake := &fakeAppliance{status: status, body: body}
 	fake.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, _ := io.ReadAll(r.Body)
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, recordedRequest{
 			method: r.Method,
 			path:   r.URL.Path,
 			query:  r.URL.Query(),
+			body:   string(reqBody),
 		})
 		status, body := fake.status, fake.body
 		if resp, ok := fake.responses[r.URL.Path]; ok {
@@ -97,6 +102,28 @@ func (f *fakeAppliance) setResponse(path string, status int, body string) {
 		f.responses = make(map[string]fakeResponse)
 	}
 	f.responses[path] = fakeResponse{status: status, body: body}
+}
+
+// addedAddresses returns the address_hostaddr of every recorded request to the
+// address add endpoint, in request order.
+func addedAddresses(t *testing.T, f *fakeAppliance) []string {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var addrs []string
+	for _, r := range f.requests {
+		if r.path != pathAddrAdd {
+			continue
+		}
+		var in struct {
+			Hostaddr string `json:"address_hostaddr"`
+		}
+		if err := json.Unmarshal([]byte(r.body), &in); err != nil {
+			t.Fatalf("decode add request body %q: %v", r.body, err)
+		}
+		addrs = append(addrs, in.Hostaddr)
+	}
+	return addrs
 }
 
 // resolveWhere finds the "where" query recorded for a request to path. The fake
@@ -532,28 +559,60 @@ func TestHandlersReportAPIErrors(t *testing.T) {
 	}
 }
 
-// TestIPCreateFindsFreeAddress covers the two-step path in ipCreateHandler:
-// with no hostaddr it first lists free addresses, then allocates the first one.
-func TestIPCreateFindsFreeAddress(t *testing.T) {
-	client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"address_hostaddr":"192.0.2.25"}]}`)
+// TestIPCreateFreeRowAddress covers the two-step path in ipCreateHandler: with
+// no hostaddr it lists free rows, then allocates the address the first row
+// yields. The table pins which row field supplies it and that an unusable row
+// allocates nothing.
+func TestIPCreateFreeRowAddress(t *testing.T) {
+	cases := []struct {
+		name     string
+		row      string
+		wantAddr string // "" means the call must fail without an add
+		wantErr  string
+	}{
+		{"address_hostaddr is used", `{"address_hostaddr":"192.0.2.25"}`, "192.0.2.25", ""},
+		{"address_hostaddr wins over free_start_address_addr",
+			`{"address_hostaddr":"192.0.2.25","free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`,
+			"192.0.2.25", ""},
+		{"free_start_address_addr is decoded when address_hostaddr is absent",
+			`{"free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`, "192.0.2.30", ""},
+		{"free_start_address_addr is decoded when address_hostaddr is not an IPv4 address",
+			`{"address_hostaddr":"bogus","free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`,
+			"192.0.2.30", ""},
+		{"undecodable free_start_address_addr fails without allocating",
+			`{"free_start_address_addr":"zz","network_start_address_addr":"c0000200"}`,
+			"", "neither address_hostaddr nor free_start_address_addr"},
+		{"free start without a network start fails without allocating",
+			`{"free_start_address_addr":"c000021e"}`, "", "network_start_address_addr is missing"},
+		{"free start decoded with the wrong byte order fails without allocating",
+			`{"free_start_address_addr":"1e0200c0","network_start_address_addr":"000200c0"}`, "", "byte order"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+			fake.setResponse(pathAddrList, http.StatusOK, `{"data":[`+tc.row+`]}`)
+			fake.setResponse(pathAddrAdd, http.StatusOK, `{"data":[{"id":"1"}]}`)
 
-	res, _, err := ipCreateHandler(client, testLogger(), nil)(t.Context(), nil,
-		IPCreateInput{Space: testSpace, Subnet: testSubnet})
-	if err != nil {
-		t.Fatalf("handler error: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("expected success, got error result: %s", resultText(res))
-	}
-	got := fake.paths()
-	if len(got) != 2 {
-		t.Fatalf("expected a list call then an add call, got %d request(s)", len(got))
-	}
-	if got[0] != pathAddrList {
-		t.Errorf("first call was %s, want the free-address lookup", got[0])
-	}
-	if got[1] != pathAddrAdd {
-		t.Errorf("second call was %s, want the allocation", got[1])
+			res, _, err := ipCreateHandler(client, testLogger(), nil)(t.Context(), nil,
+				IPCreateInput{Space: testSpace, Subnet: testSubnet})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			wantAdded, wantPaths := []string(nil), []string{pathAddrList}
+			if tc.wantAddr != "" {
+				wantAdded, wantPaths = []string{tc.wantAddr}, []string{pathAddrList, pathAddrAdd}
+			}
+			if got := addedAddresses(t, fake); !slices.Equal(got, wantAdded) {
+				t.Errorf("added addresses = %v, want %v", got, wantAdded)
+			}
+			if got := fake.paths(); !slices.Equal(got, wantPaths) {
+				t.Errorf("paths = %v, want %v (a list call, then an add only for a usable row)", got, wantPaths)
+			}
+			// An empty wantErr is contained in any text, so it only asserts success.
+			if res.IsError != (tc.wantErr != "") || !strings.Contains(resultText(res), tc.wantErr) {
+				t.Errorf("result = %q (IsError %v), want error containing %q", resultText(res), res.IsError, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -642,6 +701,46 @@ func TestHandlerInputValidationRejectsLocally(t *testing.T) {
 			name: "ip_create invalid subnet",
 			invoke: func() (*mcp.CallToolResult, any, error) {
 				res, out, err := ipCreateHandler(client, l, nil)(t.Context(), nil, IPCreateInput{Space: testSpace, Subnet: "999.999.999.999"})
+				return res, out, err
+			},
+			wantMsg: "is not a valid IP address",
+		},
+		{
+			name: "ip_create rejects IPv6 subnet",
+			invoke: func() (*mcp.CallToolResult, any, error) {
+				res, out, err := ipCreateHandler(client, l, nil)(t.Context(), nil, IPCreateInput{Space: testSpace, Subnet: "2001:db8::"})
+				return res, out, err
+			},
+			wantMsg: "IPv4 subnets only",
+		},
+		{
+			name: "ip_create rejects IPv4-mapped subnet",
+			invoke: func() (*mcp.CallToolResult, any, error) {
+				res, out, err := ipCreateHandler(client, l, nil)(t.Context(), nil, IPCreateInput{Space: testSpace, Subnet: "::ffff:192.0.2.0"})
+				return res, out, err
+			},
+			wantMsg: "IPv4 subnets only",
+		},
+		{
+			name: "ip_find_free rejects IPv6 subnet",
+			invoke: func() (*mcp.CallToolResult, any, error) {
+				res, out, err := ipFindFreeHandler(client, l)(t.Context(), nil, IPFindFreeInput{Space: testSpace, Subnet: "2001:db8::"})
+				return res, out, err
+			},
+			wantMsg: "IPv4 subnets only",
+		},
+		{
+			name: "ip_find_free rejects IPv4-mapped subnet",
+			invoke: func() (*mcp.CallToolResult, any, error) {
+				res, out, err := ipFindFreeHandler(client, l)(t.Context(), nil, IPFindFreeInput{Space: testSpace, Subnet: "::ffff:192.0.2.0"})
+				return res, out, err
+			},
+			wantMsg: "IPv4 subnets only",
+		},
+		{
+			name: "ip_create with hostaddr still validates subnet",
+			invoke: func() (*mcp.CallToolResult, any, error) {
+				res, out, err := ipCreateHandler(client, l, nil)(t.Context(), nil, IPCreateInput{Space: testSpace, Subnet: "999.999.999.999", Hostaddr: "192.0.2.10"})
 				return res, out, err
 			},
 			wantMsg: "is not a valid IP address",

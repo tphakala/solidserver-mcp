@@ -71,10 +71,10 @@ for the JSON-RPC channel. For HTTP transport, set `SOLIDSERVER_TRANSPORT=http` a
 ## Features
 
 - **IPAM Tools**:
-  - `solidserver_ip_create`: Allocate a new IP address (next free or specific).
+  - `solidserver_ip_create`: Allocate a new IP address (next free in an IPv4 subnet, or a specific address).
   - `solidserver_ip_update`: Update an existing IP address allocation.
   - `solidserver_ip_delete`: Release an IP address.
-  - `solidserver_ip_find_free`: Find available free IP addresses in a subnet.
+  - `solidserver_ip_find_free`: Find available free IP addresses in an IPv4 subnet.
   - `solidserver_ip_list`: List and filter IP addresses in a space.
 - **Space Tools**:
   - `solidserver_space_list`: List available IPAM spaces.
