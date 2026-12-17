@@ -1338,6 +1338,9 @@ func TestFilterColumnsBoundToSDK(t *testing.T) {
 		{"address space", ipamAddressSpaceColumn, "space_name"},
 		{"address network start", ipamAddressNetworkStartColumn, "network_start_hostaddr"},
 		{"address type", ipamAddressTypeColumn, "address_type"},
+		{"dns record id", dnsRRIDColumn, "rr_id"},
+		{"dns record zone", dnsRRZoneColumn, "zone_name"},
+		{"vlan domain", vlanDomainColumn, "domain_name"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

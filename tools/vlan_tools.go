@@ -11,6 +11,9 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
+// VLAN list WHERE column, bound to the SDK VLAN-list model (see sdsColumn).
+var vlanDomainColumn = sdsColumn[sdsclient.DataInnerVlanVlanData]("DomainName")
+
 // VLAN Input Structs
 type VlanDomainListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
@@ -246,7 +249,7 @@ func vlanListHandler(client *services.APIClientWrapper, logger *slog.Logger) fun
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerVlanVlanData, *http.Response, error) {
 				fixed := ""
 				if in.Domain != "" {
-					fixed = fmt.Sprintf("domain_name='%s'", EscapeWhereValue(in.Domain))
+					fixed = fmt.Sprintf("%s='%s'", vlanDomainColumn, EscapeWhereValue(in.Domain))
 				}
 				w := CombineWhereClause(fixed, where)
 				authCtx := client.AuthContext(c)

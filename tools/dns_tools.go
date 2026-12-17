@@ -89,6 +89,13 @@ type DNSZoneDeleteOut struct {
 type DNSRecordListOut = ListOutput[sdsclient.DataInnerDnsRrData]
 type DNSZoneListOut = ListOutput[sdsclient.DataInnerDnsZoneData]
 
+// DNS record list WHERE columns, bound to the SDK record-list model (see
+// sdsColumn).
+var (
+	dnsRRIDColumn   = sdsColumn[sdsclient.DataInnerDnsRrData]("RrId")
+	dnsRRZoneColumn = sdsColumn[sdsclient.DataInnerDnsRrData]("ZoneName")
+)
+
 // RegisterDNSTools registers DNS management tools.
 func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
 	mcp.AddTool(s, &mcp.Tool{
@@ -411,7 +418,7 @@ func guardrailsNeedZoneLookup(g *Guardrails) bool {
 // needed.
 func lookupRecordZone(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, rrID int32) (zone string, errResult *mcp.CallToolResult) {
 	authCtx := client.AuthContext(ctx)
-	resp, httpResp, apiErr := client.DnsAPI.DnsRrList(authCtx).Where(fmt.Sprintf("rr_id='%d'", rrID)).Limit(1).Execute()
+	resp, httpResp, apiErr := client.DnsAPI.DnsRrList(authCtx).Where(fmt.Sprintf("%s='%d'", dnsRRIDColumn, rrID)).Limit(1).Execute()
 	closeBody(httpResp)
 	if apiErr != nil {
 		logger.Error("API error", "tool", "solidserver_dns_record_update", "error", apiErr)
