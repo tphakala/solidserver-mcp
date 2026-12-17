@@ -99,8 +99,11 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"hostaddr to take the next free address (IPv4 subnets only), or pass one to claim a specific address. This " +
 			"is the tool that actually takes an address out of the pool: prefer " +
 			"solidserver_ip_find_free when you only want to see what is available, since that " +
-			"reserves nothing. Two callers racing for the next free address can be handed different " +
-			"ones, so do not assume a prior find_free result is still free. Changes appliance state " +
+			"reserves nothing. With hostaddr omitted, if the appliance refuses the add with a 4xx status " +
+			"other than 408 or 429 and the first free address has since changed, the add is retried with " +
+			"the new address, which is checked against the protected subnets like the first, at most " +
+			"three adds in all. Do not " +
+			"assume a prior find_free result is still free. Changes appliance state " +
 			"and is released only by solidserver_ip_delete. Returns the allocated address as JSON.",
 	}, ipCreateHandler(client, logger, g))
 
@@ -166,19 +169,14 @@ func checkIPCreateGuardrails(g *Guardrails, space, subnet, hostaddr string) erro
 	return g.CheckProtectedSubnet(subnet)
 }
 
-func buildIPAddressAddInput(ctx context.Context, client *services.APIClientWrapper, in *IPCreateInput, logger *slog.Logger) (sdsclient.IpamAddressAddInput, error) {
+// buildIPAddressAddInput builds the add request for the explicit-address path.
+// Without a hostaddr, allocateFreeIP fills in the looked-up address per attempt.
+func buildIPAddressAddInput(in *IPCreateInput) sdsclient.IpamAddressAddInput {
 	input := sdsclient.IpamAddressAddInput{
 		SpaceName: &in.Space,
 	}
 	if in.Hostaddr != "" {
 		input.AddressHostaddr = &in.Hostaddr
-	} else {
-		freeIP, err := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
-		if err != nil {
-			return input, err
-		}
-		ip := freeIP.String()
-		input.AddressHostaddr = &ip
 	}
 	if in.Name != "" {
 		input.AddressName = &in.Name
@@ -186,7 +184,7 @@ func buildIPAddressAddInput(ctx context.Context, client *services.APIClientWrapp
 	if in.Mac != "" {
 		input.AddressMacAddr = &in.Mac
 	}
-	return input, nil
+	return input
 }
 
 // validateFreeLookupSubnet checks a subnet for the free-address lookup, which
@@ -305,6 +303,81 @@ func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, spa
 	return firstFree, nil
 }
 
+// maxFreeIPAttempts caps the adds one ip_create makes without a hostaddr: a
+// concurrent caller can take the looked-up address between the lookup and the add.
+const maxFreeIPAttempts = 3
+
+// refusedByAppliance reports whether an add failed because the appliance
+// answered with a client error, so it processed the request and rejected it.
+// 408 and 429 are excluded: neither says the address was refused (the transport
+// re-sends a 429 itself, services/retry.go:91-98). Transport errors, 5xx and
+// undecodable 2xx replies may follow a commit, so they are not refusals.
+func refusedByAppliance(httpResp *http.Response) bool {
+	return httpResp != nil &&
+		httpResp.StatusCode >= http.StatusBadRequest && httpResp.StatusCode < http.StatusInternalServerError &&
+		httpResp.StatusCode != http.StatusRequestTimeout && httpResp.StatusCode != http.StatusTooManyRequests
+}
+
+// addIPAddress sends one add request, logging it before and any failure after.
+func addIPAddress(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, input *sdsclient.IpamAddressAddInput, attempt int) (*sdsclient.IpamAddressAddSuccess, *http.Response, error) {
+	logger.Info("creating IP address", "ip", *input.AddressHostaddr, "space", *input.SpaceName, "attempt", attempt)
+	authCtx := client.AuthContext(ctx)
+	resp, httpResp, err := client.IpamAPI.IpamAddressAdd(authCtx).IpamAddressAddInput(*input).Execute()
+	closeBody(httpResp)
+	if err != nil {
+		logger.Error("API error", "tool", "solidserver_ip_create", "ip", *input.AddressHostaddr, "attempt", attempt, "error", err)
+	}
+	return resp, httpResp, err
+}
+
+// ipCreated builds the success result for an add reply.
+func ipCreated(resp *sdsclient.IpamAddressAddSuccess) (*mcp.CallToolResult, IPCreateOut) {
+	data := make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)
+	if resp != nil && resp.Data != nil {
+		data = resp.Data
+	}
+	out := IPCreateOut{Data: data}
+	return jsonResult(out), out
+}
+
+// allocateFreeIP adds the first free address of in.Subnet. When the appliance
+// refuses the add with a client error, it looks up the first free address again
+// and retries only if that is a different address, up to maxFreeIPAttempts adds:
+// the refused one is then taken, most likely by a concurrent caller. A failed
+// re-lookup or an unchanged address returns the original add error. Every
+// candidate passes the protected-subnet guard right before its add.
+func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, in *IPCreateInput, input *sdsclient.IpamAddressAddInput) (*mcp.CallToolResult, IPCreateOut) {
+	emptyOut := IPCreateOut{Data: make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)}
+	candidate, err := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
+	if err != nil {
+		return errorResult("%v", err), emptyOut
+	}
+	for attempt := 1; ; attempt++ {
+		ip := candidate.String()
+		if err := g.CheckProtectedSubnet(ip); err != nil {
+			return errorResult("%v", err), emptyOut
+		}
+		input.AddressHostaddr = &ip
+		resp, httpResp, addErr := addIPAddress(ctx, client, logger, input, attempt)
+		if addErr == nil {
+			return ipCreated(resp)
+		}
+		if attempt == maxFreeIPAttempts || !refusedByAppliance(httpResp) {
+			return apiErrorResult(addErr, httpResp), emptyOut
+		}
+		next, lookupErr := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
+		if lookupErr != nil {
+			logger.Error("free address lookup before retry failed", "tool", "solidserver_ip_create", "attempt", attempt, "error", lookupErr)
+			return apiErrorResult(addErr, httpResp), emptyOut
+		}
+		if next == candidate {
+			return apiErrorResult(addErr, httpResp), emptyOut
+		}
+		logger.Info("free address was taken, retrying with the next one", "taken", ip, "next", next.String(), "space", in.Space)
+		candidate = next
+	}
+}
+
 func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, IPCreateInput) (*mcp.CallToolResult, IPCreateOut, error) {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPCreateInput) (*mcp.CallToolResult, IPCreateOut, error) {
 		emptyOut := IPCreateOut{Data: make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)}
@@ -317,35 +390,18 @@ func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 			return validationErrorResult(err, emptyOut)
 		}
 
-		input, err := buildIPAddressAddInput(ctx, client, &in, logger)
-		if err != nil {
-			return errorResult("%v", err), emptyOut, nil
+		input := buildIPAddressAddInput(&in)
+		if in.Hostaddr == "" {
+			res, out := allocateFreeIP(ctx, client, logger, g, &in, &input)
+			return res, out, nil
 		}
 
-		if input.AddressHostaddr != nil {
-			if err := g.CheckProtectedSubnet(*input.AddressHostaddr); err != nil {
-				return errorResult("%v", err), emptyOut, nil
-			}
-		}
-
-		logger.Info("creating IP address", "ip", *input.AddressHostaddr, "space", in.Space)
-		authCtx := client.AuthContext(ctx)
-		req := client.IpamAPI.IpamAddressAdd(authCtx).IpamAddressAddInput(input)
-		resp, httpResp, err := req.Execute()
-		closeBody(httpResp)
+		resp, httpResp, err := addIPAddress(ctx, client, logger, &input, 1)
 		if err != nil {
-			logger.Error("API error", "tool", "solidserver_ip_create", "error", err)
 			return apiErrorResult(err, httpResp), emptyOut, nil
 		}
-
-		var data []sdsclient.DataInnerIpamAddressAddSuccess
-		if resp != nil && resp.Data != nil {
-			data = resp.Data
-		} else {
-			data = make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)
-		}
-		out := IPCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		res, out := ipCreated(resp)
+		return res, out, nil
 	}
 }
 

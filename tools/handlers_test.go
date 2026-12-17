@@ -39,6 +39,12 @@ type fakeAppliance struct {
 	// response type. Empty by default, so callers that only set status/body are
 	// unaffected.
 	responses map[string]fakeResponse
+
+	// queued holds sequenced replies per API path: each request to the path pops
+	// the first one, and once the queue is empty the reply falls back to responses
+	// and then to the default. It lets a handler that calls one endpoint several
+	// times see a different answer each time.
+	queued map[string][]fakeResponse
 }
 
 type fakeResponse struct {
@@ -72,6 +78,10 @@ func newFakeAppliance(t *testing.T, status int, body string) (*services.APIClien
 		if resp, ok := fake.responses[r.URL.Path]; ok {
 			status, body = resp.status, resp.body
 		}
+		if q := fake.queued[r.URL.Path]; len(q) > 0 {
+			status, body = q[0].status, q[0].body
+			fake.queued[r.URL.Path] = q[1:]
+		}
 		fake.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -102,6 +112,20 @@ func (f *fakeAppliance) setResponse(path string, status int, body string) {
 		f.responses = make(map[string]fakeResponse)
 	}
 	f.responses[path] = fakeResponse{status: status, body: body}
+}
+
+// queueResponses appends sequenced replies for one API path; see queued. Avoid
+// 429, 502, 503 and 504 for a GET: the client transport retries those and would
+// consume the next queued reply. A POST is re-sent only after a 429 (a failed
+// dial or proxy connect never reaches the fake), so keep 429 out of queued add
+// replies too (services/retry.go:91-98).
+func (f *fakeAppliance) queueResponses(path string, rs ...fakeResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.queued == nil {
+		f.queued = make(map[string][]fakeResponse)
+	}
+	f.queued[path] = append(f.queued[path], rs...)
 }
 
 // addedAddresses returns the address_hostaddr of every recorded request to the
@@ -619,6 +643,160 @@ func TestIPCreateFreeRowAddress(t *testing.T) {
 				t.Errorf("result = %q (IsError %v), want error containing %q", resultText(res), res.IsError, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestIPCreateRetriesWhenFreeAddressIsTaken covers the retry in ipCreateHandler
+// when no hostaddr is given: after the appliance refuses an add with a 4xx, the
+// lookup runs again and the add is retried only with a different first-free
+// address. Replies are queued per path, so the paths column pins the order of
+// lookups and adds.
+func TestIPCreateRetriesWhenFreeAddressIsTaken(t *testing.T) {
+	freeRow := func(ip string) fakeResponse {
+		return fakeResponse{http.StatusOK, `{"data":[{"address_hostaddr":"` + ip + `"}]}`}
+	}
+	refused := func(status int, msg string) fakeResponse {
+		return fakeResponse{status, `{"errno":"1","errmsg":"` + msg + `"}`}
+	}
+	addOK := fakeResponse{http.StatusOK, `{"data":[{"id":"1"}]}`}
+	noRows := fakeResponse{http.StatusOK, `{"data":[]}`}
+	const (
+		list = pathAddrList
+		add  = pathAddrAdd
+	)
+	cases := []struct {
+		name       string
+		guard      *Guardrails
+		lists      []fakeResponse
+		adds       []fakeResponse
+		wantAdded  []string
+		wantPaths  []string
+		wantErr    string // "" means the call must succeed
+		wantNotErr string
+	}{
+		{name: "taken address is retried with the next free one",
+			lists:     []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.11")},
+			adds:      []fakeResponse{refused(http.StatusBadRequest, "first failure"), addOK},
+			wantAdded: []string{"192.0.2.10", "192.0.2.11"},
+			wantPaths: []string{list, add, list, add}},
+		{name: "still-free address is not retried",
+			lists:     []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.10")},
+			adds:      []fakeResponse{refused(http.StatusBadRequest, "first failure")},
+			wantAdded: []string{"192.0.2.10"},
+			wantPaths: []string{list, add, list},
+			wantErr:   "first failure"},
+		{name: "failed re-lookup returns the add error, not the lookup error",
+			lists:      []fakeResponse{freeRow("192.0.2.10"), noRows},
+			adds:       []fakeResponse{refused(http.StatusBadRequest, "first failure")},
+			wantAdded:  []string{"192.0.2.10"},
+			wantPaths:  []string{list, add, list},
+			wantErr:    "first failure",
+			wantNotErr: "no free IP found"},
+		{name: "attempts are capped at three adds",
+			lists: []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.11"), freeRow("192.0.2.12"), freeRow("192.0.2.13")},
+			adds: []fakeResponse{refused(http.StatusBadRequest, "failure one"),
+				refused(http.StatusBadRequest, "failure two"), refused(http.StatusBadRequest, "failure three")},
+			wantAdded: []string{"192.0.2.10", "192.0.2.11", "192.0.2.12"},
+			wantPaths: []string{list, add, list, add, list, add},
+			wantErr:   "failure three"},
+		{name: "server error on add is not retried",
+			lists:     []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.11")},
+			adds:      []fakeResponse{refused(http.StatusInternalServerError, "server failure"), addOK},
+			wantAdded: []string{"192.0.2.10"},
+			wantPaths: []string{list, add},
+			wantErr:   "server failure"},
+		{name: "request timeout status on add is not retried",
+			lists:     []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.11")},
+			adds:      []fakeResponse{refused(http.StatusRequestTimeout, "timeout failure"), addOK},
+			wantAdded: []string{"192.0.2.10"},
+			wantPaths: []string{list, add},
+			wantErr:   "timeout failure"},
+		{name: "retry candidate in a protected subnet is refused",
+			guard:     &Guardrails{ProtectedSubnets: []string{"192.0.2.128/25"}},
+			lists:     []fakeResponse{freeRow("192.0.2.10"), freeRow("192.0.2.200")},
+			adds:      []fakeResponse{refused(http.StatusBadRequest, "first failure"), addOK},
+			wantAdded: []string{"192.0.2.10"},
+			wantPaths: []string{list, add, list},
+			wantErr:   "within protected subnet"},
+		{name: "first candidate in a protected subnet is refused",
+			guard:     &Guardrails{ProtectedSubnets: []string{"192.0.2.128/25"}},
+			lists:     []fakeResponse{freeRow("192.0.2.200")},
+			adds:      []fakeResponse{addOK},
+			wantAdded: nil,
+			wantPaths: []string{list},
+			wantErr:   "within protected subnet"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+			fake.queueResponses(list, tc.lists...)
+			fake.queueResponses(add, tc.adds...)
+
+			res, _, err := ipCreateHandler(client, testLogger(), tc.guard)(t.Context(), nil,
+				IPCreateInput{Space: testSpace, Subnet: testSubnet})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if got := addedAddresses(t, fake); !slices.Equal(got, tc.wantAdded) {
+				t.Errorf("added addresses = %v, want %v", got, tc.wantAdded)
+			}
+			if got := fake.paths(); !slices.Equal(got, tc.wantPaths) {
+				t.Errorf("paths = %v, want %v", got, tc.wantPaths)
+			}
+			// An empty wantErr is contained in any text, so it only asserts success.
+			if res.IsError != (tc.wantErr != "") || !strings.Contains(resultText(res), tc.wantErr) {
+				t.Errorf("result = %q (IsError %v), want error containing %q", resultText(res), res.IsError, tc.wantErr)
+			}
+			if tc.wantNotErr != "" && strings.Contains(resultText(res), tc.wantNotErr) {
+				t.Errorf("result %q contains %q, want the add error instead", resultText(res), tc.wantNotErr)
+			}
+		})
+	}
+}
+
+// TestRefusedByAppliance pins which add replies count as the appliance refusing
+// the address. It calls the classifier directly so the 429 row runs without the
+// client transport's own 429 retries and backoff (services/retry.go:98).
+func TestRefusedByAppliance(t *testing.T) {
+	cases := []struct {
+		name string
+		resp *http.Response
+		want bool
+	}{
+		{"no response (transport error)", nil, false},
+		{"200 (reply that failed to decode)", &http.Response{StatusCode: http.StatusOK}, false},
+		{"399", &http.Response{StatusCode: 399}, false},
+		{"400", &http.Response{StatusCode: http.StatusBadRequest}, true},
+		{"409", &http.Response{StatusCode: http.StatusConflict}, true},
+		{"408", &http.Response{StatusCode: http.StatusRequestTimeout}, false},
+		{"429", &http.Response{StatusCode: http.StatusTooManyRequests}, false},
+		{"499", &http.Response{StatusCode: 499}, true},
+		{"500", &http.Response{StatusCode: http.StatusInternalServerError}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := refusedByAppliance(tc.resp); got != tc.want {
+				t.Errorf("refusedByAppliance = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIPCreateExplicitAddressRefusalIsNotRetried pins that a refused add with a
+// hostaddr surfaces its error after the single add: no lookup, no second add.
+func TestIPCreateExplicitAddressRefusalIsNotRetried(t *testing.T) {
+	client, fake := newFakeAppliance(t, http.StatusBadRequest, `{"errno":"1","errmsg":"explicit refusal"}`)
+
+	res, _, err := ipCreateHandler(client, testLogger(), nil)(t.Context(), nil,
+		IPCreateInput{Space: testSpace, Subnet: testSubnet, Hostaddr: "192.0.2.99"})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(res), "explicit refusal") {
+		t.Errorf("result = %q (IsError %v), want the add error", resultText(res), res.IsError)
+	}
+	if got := fake.paths(); !slices.Equal(got, []string{pathAddrAdd}) {
+		t.Errorf("paths = %v, want a single add", got)
 	}
 }
 
