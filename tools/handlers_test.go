@@ -754,6 +754,52 @@ func TestIPCreateRetriesWhenFreeAddressIsTaken(t *testing.T) {
 	}
 }
 
+// TestRefusedByAppliance pins which add replies count as the appliance refusing
+// the address. 429 cannot be driven through the fake appliance, because the
+// client transport re-sends it first, so the classifier is tested directly.
+func TestRefusedByAppliance(t *testing.T) {
+	cases := []struct {
+		name string
+		resp *http.Response
+		want bool
+	}{
+		{"no response (transport error)", nil, false},
+		{"200 (reply that failed to decode)", &http.Response{StatusCode: http.StatusOK}, false},
+		{"399", &http.Response{StatusCode: 399}, false},
+		{"400", &http.Response{StatusCode: http.StatusBadRequest}, true},
+		{"409", &http.Response{StatusCode: http.StatusConflict}, true},
+		{"408", &http.Response{StatusCode: http.StatusRequestTimeout}, false},
+		{"429", &http.Response{StatusCode: http.StatusTooManyRequests}, false},
+		{"499", &http.Response{StatusCode: 499}, true},
+		{"500", &http.Response{StatusCode: http.StatusInternalServerError}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := refusedByAppliance(tc.resp); got != tc.want {
+				t.Errorf("refusedByAppliance = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIPCreateExplicitAddressRefusalIsNotRetried pins that a refused add with a
+// hostaddr surfaces its error after the single add: no lookup, no second add.
+func TestIPCreateExplicitAddressRefusalIsNotRetried(t *testing.T) {
+	client, fake := newFakeAppliance(t, http.StatusBadRequest, `{"errno":"1","errmsg":"explicit refusal"}`)
+
+	res, _, err := ipCreateHandler(client, testLogger(), nil)(t.Context(), nil,
+		IPCreateInput{Space: testSpace, Subnet: testSubnet, Hostaddr: "192.0.2.99"})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(res), "explicit refusal") {
+		t.Errorf("result = %q (IsError %v), want the add error", resultText(res), res.IsError)
+	}
+	if got := fake.paths(); !slices.Equal(got, []string{pathAddrAdd}) {
+		t.Errorf("paths = %v, want a single add", got)
+	}
+}
+
 // TestIPCreateWithExplicitAddressSkipsLookup checks the other branch: a caller
 // supplying hostaddr must not trigger the free-address search.
 func TestIPCreateWithExplicitAddressSkipsLookup(t *testing.T) {
