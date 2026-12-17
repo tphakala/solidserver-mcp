@@ -755,8 +755,8 @@ func TestIPCreateRetriesWhenFreeAddressIsTaken(t *testing.T) {
 }
 
 // TestRefusedByAppliance pins which add replies count as the appliance refusing
-// the address. 429 cannot be driven through the fake appliance, because the
-// client transport re-sends it first, so the classifier is tested directly.
+// the address. It calls the classifier directly so the 429 row runs without the
+// client transport's own 429 retries and backoff (services/retry.go:98).
 func TestRefusedByAppliance(t *testing.T) {
 	cases := []struct {
 		name string

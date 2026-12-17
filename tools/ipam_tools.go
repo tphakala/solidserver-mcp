@@ -101,7 +101,8 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"solidserver_ip_find_free when you only want to see what is available, since that " +
 			"reserves nothing. With hostaddr omitted, if the appliance refuses the add with a 4xx status " +
 			"other than 408 or 429 and the first free address has since changed, the add is retried with " +
-			"the new address, at most three adds in all; otherwise the add error is returned. Do not " +
+			"the new address, which is checked against the protected subnets like the first, at most " +
+			"three adds in all. Do not " +
 			"assume a prior find_free result is still free. Changes appliance state " +
 			"and is released only by solidserver_ip_delete. Returns the allocated address as JSON.",
 	}, ipCreateHandler(client, logger, g))
