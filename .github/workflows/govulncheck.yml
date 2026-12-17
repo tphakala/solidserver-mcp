@@ -20,7 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: golang/govulncheck-action@v1
+      # Set up Go here rather than through golang/govulncheck-action: its
+      # action.yml (v1 tag) passes go-version-input (default 'stable') to
+      # setup-go as go-version, and setup-go (resolveVersionInput in
+      # src/main.ts, v7) uses go-version over go-version-file, so the scan ran
+      # on the newest Go release instead of the go.mod minor.
+      # This step matches test.yml and release.yml: the newest patch of the
+      # go.mod minor, which is what builds and releases use.
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-          go-package: ./...
+          check-latest: true
+
+      - name: Run govulncheck
+        run: |
+          go version
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
