@@ -705,8 +705,10 @@ func TestDNSRecordUpdateGuardrailLookup(t *testing.T) {
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
-		if !fakeCalled(fake, listPath) {
-			t.Error("expected the rr_id to zone lookup to run")
+		// The fake answers the lookup whatever its filter, so only this pin
+		// catches a filter that would resolve some other record's zone.
+		if where := resolveWhere(t, fake, listPath); where != "rr_id='5'" {
+			t.Errorf("rr_id lookup WHERE = %q, want %q", where, "rr_id='5'")
 		}
 		if !fakeCalled(fake, editPath) {
 			t.Error("expected the edit to proceed after the guardrail passed")
