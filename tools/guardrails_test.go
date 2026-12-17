@@ -705,8 +705,10 @@ func TestDNSRecordUpdateGuardrailLookup(t *testing.T) {
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
-		if !fakeCalled(fake, listPath) {
-			t.Error("expected the rr_id to zone lookup to run")
+		// The fake answers the lookup whatever its filter, so pin the filter
+		// itself: a wrong one would resolve some other record's zone.
+		if where := resolveWhere(t, fake, listPath); where != "rr_id='5'" {
+			t.Errorf("rr_id lookup WHERE = %q, want %q", where, "rr_id='5'")
 		}
 		if !fakeCalled(fake, editPath) {
 			t.Error("expected the edit to proceed after the guardrail passed")
@@ -1338,6 +1340,9 @@ func TestFilterColumnsBoundToSDK(t *testing.T) {
 		{"address space", ipamAddressSpaceColumn, "space_name"},
 		{"address network start", ipamAddressNetworkStartColumn, "network_start_hostaddr"},
 		{"address type", ipamAddressTypeColumn, "address_type"},
+		{"dns record id", dnsRRIDColumn, "rr_id"},
+		{"dns record zone", dnsRRZoneColumn, "zone_name"},
+		{"vlan domain", vlanDomainColumn, "domain_name"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

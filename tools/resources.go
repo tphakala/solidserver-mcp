@@ -197,7 +197,7 @@ func zoneRecordsResourceHandler(client *services.APIClientWrapper, logger *slog.
 		if err != nil || zone == "" {
 			return nil, mcp.ResourceNotFoundError(uri)
 		}
-		where := fmt.Sprintf("zone_name='%s'", EscapeWhereValue(zone))
+		where := fmt.Sprintf("%s='%s'", dnsRRZoneColumn, EscapeWhereValue(zone))
 		res, _, herr := dnsRecordListHandler(client, logger)(ctx, &mcp.CallToolRequest{}, DNSRecordListInput{Where: where, Limit: resourceListLimit})
 		return resourceResult(uri, res, herr)
 	}
