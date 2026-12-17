@@ -41,7 +41,7 @@ func freeAddressWhere(space, subnet string) string {
 // IPAM Input Structs
 type IPCreateInput struct {
 	Space    string `json:"space" jsonschema:"The name of the space."`
-	Subnet   string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). IPv4 only when hostaddr is omitted: the free-address lookup does not cover IPv6 subnets."`
+	Subnet   string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). When hostaddr is omitted the subnet must be IPv4, because the free-address lookup does not cover IPv6 subnets."`
 	Hostaddr string `json:"hostaddr,omitempty" jsonschema:"Specific IP address to allocate (optional)."`
 	Name     string `json:"name,omitempty" jsonschema:"The name to associate with the IP address."`
 	Mac      string `json:"mac,omitempty" jsonschema:"The MAC address to associate with the IP address."`
@@ -231,9 +231,10 @@ func validateIPCreateInput(in *IPCreateInput) error {
 	return nil
 }
 
-// parseHexIPv4 decodes the big-endian hex form the appliance uses for address
-// columns (for example "0a050000" for 10.5.0.0). A nil or malformed value
-// reports false.
+// parseHexIPv4 decodes address hex as big-endian, most significant byte first
+// (for example "0a050000" for 10.5.0.0). The appliance's byte order is NOT
+// MEASURED; freeRowStart checks it against the row's network start. A nil or
+// malformed value reports false.
 func parseHexIPv4(s *string) (netip.Addr, bool) {
 	if s == nil {
 		return netip.Addr{}, false
