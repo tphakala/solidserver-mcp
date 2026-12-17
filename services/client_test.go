@@ -543,7 +543,9 @@ func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
 		{"POST is re-sent when the proxy connection failed", http.MethodPost, 0, proxyConnectTimeout, 3},
 		{"POST is re-sent on a refused connection without a dial error", http.MethodPost, 0, syscall.ECONNREFUSED, 3},
 		{"POST is not re-sent after a read timeout", http.MethodPost, 0, readTimeout, 1},
+		{"PATCH is not re-sent after a 503", http.MethodPatch, http.StatusServiceUnavailable, nil, 1},
 		{"PUT is re-sent after a 503", http.MethodPut, http.StatusServiceUnavailable, nil, 3},
+		{"HEAD is re-sent after a 503", http.MethodHead, http.StatusServiceUnavailable, nil, 3},
 		{"DELETE is re-sent after a connection reset", http.MethodDelete, 0, readReset, 3},
 		{"GET is not re-sent after a non-transient error", http.MethodGet, 0, errNotTransient, 1},
 	}
