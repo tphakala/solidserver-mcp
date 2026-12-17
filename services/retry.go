@@ -29,11 +29,12 @@ const (
 //
 // Idempotent requests (GET, PUT, DELETE and the other RFC 9110 idempotent
 // methods) are retried on transient network errors and on 429, 502, 503 and
-// 504. A non-idempotent request (POST, PATCH) is sent again only when it
-// provably was not processed: the connection was refused while dialing, or
-// the server answered 429. Once a create may have reached the appliance it is
-// never replayed, because a replay after a commit reports an error for an
-// allocation that succeeded, or allocates a second object.
+// 504. A non-idempotent request (POST, PATCH) is sent again only when it was
+// not processed: the dial or the proxy connection failed, or the server
+// answered 429. Any other failure of such a request (a TLS handshake failure,
+// a timeout, EOF, a reset, 502, 503, 504) is returned without a replay,
+// because a replay after the appliance committed a create reports an error for
+// an allocation that succeeded, or allocates a second object.
 type RetryTransport struct {
 	Base           http.RoundTripper
 	MaxRetries     int
@@ -67,9 +68,11 @@ func isIdempotentMethod(method string) bool {
 }
 
 // requestNeverSent reports whether err shows the request did not reach the
-// server: the connection was not established.
+// server: the dial or the proxy connection failed. net/http wraps a failed
+// connection to a proxy in an outer OpError with Op "proxyconnect"
+// (net/http/transport.go:1874 in go1.27.5).
 func requestNeverSent(err error) bool {
-	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
 		return true
 	}
 	return errors.Is(err, syscall.ECONNREFUSED)

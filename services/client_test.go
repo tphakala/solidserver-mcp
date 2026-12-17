@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -520,13 +521,16 @@ func (tc replayCase) run(t *testing.T) {
 // TestRetryTransport_NonIdempotentReplay pins when a request is sent again.
 // A POST that may have reached the appliance is never re-sent: replaying a
 // create after the appliance committed it would report an error for an
-// allocation that succeeded, or allocate twice. A POST that provably was not
-// processed (connection refused while dialing, 429) and idempotent methods
-// keep their retries.
+// allocation that succeeded, or allocate twice. A POST whose dial or proxy
+// connection failed, or that was answered 429, was not processed and keeps its
+// retries, as do idempotent methods.
 func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
 	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
 	dialRefused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	errNotTransient := errors.New("tls: failed to verify certificate")
+	dialTimeout := &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	proxyConnectTimeout := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: dialTimeout}
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	cases := []replayCase{
 		{"POST is not re-sent after a 503", http.MethodPost, http.StatusServiceUnavailable, nil, 1},
 		{"POST is not re-sent after a 502", http.MethodPost, http.StatusBadGateway, nil, 1},
@@ -535,6 +539,10 @@ func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
 		{"POST is not re-sent after an unexpected EOF", http.MethodPost, 0, io.ErrUnexpectedEOF, 1},
 		{"POST is re-sent after a 429", http.MethodPost, http.StatusTooManyRequests, nil, 3},
 		{"POST is re-sent when the dial was refused", http.MethodPost, 0, dialRefused, 3},
+		{"POST is re-sent after a dial timeout", http.MethodPost, 0, dialTimeout, 3},
+		{"POST is re-sent when the proxy connection failed", http.MethodPost, 0, proxyConnectTimeout, 3},
+		{"POST is re-sent on a refused connection without a dial error", http.MethodPost, 0, syscall.ECONNREFUSED, 3},
+		{"POST is not re-sent after a read timeout", http.MethodPost, 0, readTimeout, 1},
 		{"PUT is re-sent after a 503", http.MethodPut, http.StatusServiceUnavailable, nil, 3},
 		{"DELETE is re-sent after a connection reset", http.MethodDelete, 0, readReset, 3},
 		{"GET is not re-sent after a non-transient error", http.MethodGet, 0, errNotTransient, 1},
