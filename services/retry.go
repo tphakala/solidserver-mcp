@@ -26,6 +26,14 @@ const (
 )
 
 // RetryTransport wraps an http.RoundTripper with rate limiting, timeouts, and bounded retries with backoff.
+//
+// Idempotent requests (GET, PUT, DELETE and the other RFC 9110 idempotent
+// methods) are retried on transient network errors and on 429, 502, 503 and
+// 504. A non-idempotent request (POST, PATCH) is sent again only when it
+// provably was not processed: the connection was refused while dialing, or
+// the server answered 429. Once a create may have reached the appliance it is
+// never replayed, because a replay after a commit reports an error for an
+// allocation that succeeded, or allocates a second object.
 type RetryTransport struct {
 	Base           http.RoundTripper
 	MaxRetries     int
@@ -44,6 +52,46 @@ func isRetryableStatusCode(code int) bool {
 	default:
 		return false
 	}
+}
+
+// isIdempotentMethod reports whether sending a request twice has the same
+// effect as sending it once (RFC 9110 section 9.2.2).
+func isIdempotentMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace,
+		http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// requestNeverSent reports whether err shows the request did not reach the
+// server: the connection was not established.
+func requestNeverSent(err error) bool {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// mayRetryError reports whether a request that failed with err may be sent
+// again.
+func mayRetryError(method string, err error) bool {
+	if !isRetryableNetworkError(err) {
+		return false
+	}
+	return isIdempotentMethod(method) || requestNeverSent(err)
+}
+
+// mayRetryStatus reports whether a request answered with code may be sent
+// again. A 429 means the server refused the request without processing it,
+// so it is safe to replay for any method.
+func mayRetryStatus(method string, code int) bool {
+	if !isRetryableStatusCode(code) {
+		return false
+	}
+	return isIdempotentMethod(method) || code == http.StatusTooManyRequests
 }
 
 func isRetryableNetworkError(err error) bool {
@@ -198,13 +246,13 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 		resp, lastErr = opts.base.RoundTrip(cloneRequest(req, bodyBytes))
 		if lastErr != nil {
-			if !isRetryableNetworkError(lastErr) || attempt == opts.maxAttempts-1 {
+			if !mayRetryError(req.Method, lastErr) || attempt == opts.maxAttempts-1 {
 				return nil, lastErr
 			}
 			continue
 		}
 
-		if !isRetryableStatusCode(resp.StatusCode) || attempt == opts.maxAttempts-1 {
+		if !mayRetryStatus(req.Method, resp.StatusCode) || attempt == opts.maxAttempts-1 {
 			return resp, nil
 		}
 	}

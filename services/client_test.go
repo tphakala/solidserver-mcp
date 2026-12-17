@@ -2,11 +2,14 @@ package services
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -376,6 +379,9 @@ func TestRetryTransport_ExhaustsRetries(t *testing.T) {
 	}
 }
 
+// TestRetryTransport_RequestBodyReplay pins that a replayed POST carries its
+// original body. A 429 is used because the appliance refused the request
+// without processing it, so a POST may be replayed after it.
 func TestRetryTransport_RequestBodyReplay(t *testing.T) {
 	var attempts int32
 	var lastReceivedBody string
@@ -384,7 +390,7 @@ func TestRetryTransport_RequestBodyReplay(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		lastReceivedBody = string(body)
 		if att == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -454,5 +460,86 @@ func TestSDKSignsRequestQueryString(t *testing.T) {
 		t.Fatal("SDK signature ignores the URL query string: this is the broken plain-v1.8.4 behavior. " +
 			"Keep github.com/efficientip-labs/solidserver-go-client pinned at v1.8.4-3 (see upstream commit 02483f95); " +
 			"do not `go get -u` it to v1.8.4.")
+	}
+}
+
+// roundTripperFunc adapts a function to http.RoundTripper for driving
+// RetryTransport with transport-level errors.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// replayCase is one row of TestRetryTransport_NonIdempotentReplay. When err is
+// set the base transport returns it; otherwise a test server answers status.
+type replayCase struct {
+	name         string
+	method       string
+	status       int
+	err          error
+	wantAttempts int32
+}
+
+func (tc replayCase) run(t *testing.T) {
+	t.Helper()
+	var attempts int32
+	rt := &RetryTransport{MaxRetries: 2, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond}
+	url := "http://appliance.invalid/api"
+	if tc.err != nil {
+		rt.Base = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			atomic.AddInt32(&attempts, 1)
+			return nil, tc.err
+		})
+	} else {
+		rt.Base = http.DefaultTransport
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&attempts, 1)
+			w.WriteHeader(tc.status)
+		}))
+		t.Cleanup(srv.Close)
+		url = srv.URL
+	}
+	req, err := http.NewRequestWithContext(t.Context(), tc.method, url, strings.NewReader(`{"k":"v"}`))
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	switch {
+	case tc.err != nil && !errors.Is(err, tc.err):
+		t.Errorf("error = %v, want %v", err, tc.err)
+	case tc.err == nil && (err != nil || resp == nil || resp.StatusCode != tc.status):
+		t.Errorf("got resp %v, err %v; want status %d", resp, err, tc.status)
+	}
+	if got := atomic.LoadInt32(&attempts); got != tc.wantAttempts {
+		t.Errorf("attempts = %d, want %d", got, tc.wantAttempts)
+	}
+}
+
+// TestRetryTransport_NonIdempotentReplay pins when a request is sent again.
+// A POST that may have reached the appliance is never re-sent: replaying a
+// create after the appliance committed it would report an error for an
+// allocation that succeeded, or allocate twice. A POST that provably was not
+// processed (connection refused while dialing, 429) and idempotent methods
+// keep their retries.
+func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
+	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	dialRefused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	errNotTransient := errors.New("tls: failed to verify certificate")
+	cases := []replayCase{
+		{"POST is not re-sent after a 503", http.MethodPost, http.StatusServiceUnavailable, nil, 1},
+		{"POST is not re-sent after a 502", http.MethodPost, http.StatusBadGateway, nil, 1},
+		{"POST is not re-sent after a 504", http.MethodPost, http.StatusGatewayTimeout, nil, 1},
+		{"POST is not re-sent after a connection reset", http.MethodPost, 0, readReset, 1},
+		{"POST is not re-sent after an unexpected EOF", http.MethodPost, 0, io.ErrUnexpectedEOF, 1},
+		{"POST is re-sent after a 429", http.MethodPost, http.StatusTooManyRequests, nil, 3},
+		{"POST is re-sent when the dial was refused", http.MethodPost, 0, dialRefused, 3},
+		{"PUT is re-sent after a 503", http.MethodPut, http.StatusServiceUnavailable, nil, 3},
+		{"DELETE is re-sent after a connection reset", http.MethodDelete, 0, readReset, 3},
+		{"GET is not re-sent after a non-transient error", http.MethodGet, 0, errNotTransient, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
 	}
 }
