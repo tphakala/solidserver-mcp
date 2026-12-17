@@ -579,6 +579,12 @@ func TestIPCreateFreeRowAddress(t *testing.T) {
 		{"free_start_address_addr is decoded when address_hostaddr is not an IPv4 address",
 			`{"address_hostaddr":"bogus","free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`,
 			"192.0.2.30", ""},
+		{"free_start_address_addr is decoded when address_hostaddr is an IPv6 address",
+			`{"address_hostaddr":"2001:db8::1","free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`,
+			"192.0.2.30", ""},
+		{"free_start_address_addr is decoded when address_hostaddr is an IPv4-mapped address",
+			`{"address_hostaddr":"::ffff:192.0.2.25","free_start_address_addr":"c000021e","network_start_address_addr":"c0000200"}`,
+			"192.0.2.30", ""},
 		{"undecodable free_start_address_addr fails without allocating",
 			`{"free_start_address_addr":"zz","network_start_address_addr":"c0000200"}`,
 			"", "neither address_hostaddr nor free_start_address_addr"},
@@ -634,6 +640,27 @@ func TestIPCreateWithExplicitAddressSkipsLookup(t *testing.T) {
 	}
 	if got := fake.lastPath(); got != pathAddrAdd {
 		t.Errorf("called %s, want the allocation endpoint", got)
+	}
+}
+
+// TestIPCreateExplicitIPv6AddressIsNotRejectedLocally pins that the IPv4-only
+// subnet rule applies to the free-address lookup only: with hostaddr set, an
+// IPv6 subnet and hostaddr pass local validation and the hostaddr is sent to
+// the add endpoint as before. How the appliance answers an IPv6 address there
+// is NOT MEASURED.
+func TestIPCreateExplicitIPv6AddressIsNotRejectedLocally(t *testing.T) {
+	client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"id":"1"}]}`)
+
+	res, _, err := ipCreateHandler(client, testLogger(), nil)(t.Context(), nil,
+		IPCreateInput{Space: testSpace, Subnet: "2001:db8::", Hostaddr: "2001:db8::5"})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("expected the request to go through, got error result: %s", resultText(res))
+	}
+	if got := addedAddresses(t, fake); !slices.Equal(got, []string{"2001:db8::5"}) {
+		t.Errorf("added addresses = %v, want [2001:db8::5]", got)
 	}
 }
 
@@ -738,7 +765,7 @@ func TestHandlerInputValidationRejectsLocally(t *testing.T) {
 			wantMsg: "IPv4 subnets only",
 		},
 		{
-			name: "ip_create with hostaddr still validates subnet",
+			name: "ip_create with hostaddr rejects an unparseable subnet",
 			invoke: func() (*mcp.CallToolResult, any, error) {
 				res, out, err := ipCreateHandler(client, l, nil)(t.Context(), nil, IPCreateInput{Space: testSpace, Subnet: "999.999.999.999", Hostaddr: "192.0.2.10"})
 				return res, out, err
