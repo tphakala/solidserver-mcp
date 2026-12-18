@@ -11,7 +11,7 @@ import (
 
 // TestDoctorReportsPolicy pins that the doctor tool reports the effective
 // policy of the catalog it was registered on: the access level, the toolset
-// selection, the disabled and hidden tools and the protected lists. The report
+// selection, the disabled and hidden tools and the protected and allowed lists. The report
 // is read at call time from the finished registrar, so a report built before
 // Finish or from another registrar would show an empty hidden list. The doctor
 // checks themselves may fail against the fake appliance, so the test reads only
@@ -22,6 +22,9 @@ func TestDoctorReportsPolicy(t *testing.T) {
 		ProtectedSpaces:  []string{"prod"},
 		ProtectedZones:   []string{"corp.internal"},
 		ProtectedSubnets: []string{"10.0.0.0/8"},
+		AllowedSpaces:    []string{"dev"},
+		AllowedZones:     []string{"lab.example.com"},
+		AllowedSubnets:   mustPrefixes(t, "10.1.0.0/24", "2001:db8::/32"),
 	}
 	cs, c := connectCatalogWith(t, &CatalogOptions{
 		Access:        policy.AccessRead,
@@ -58,6 +61,11 @@ func TestDoctorReportsPolicy(t *testing.T) {
 		!slices.Equal(got.ProtectedSubnets, g.ProtectedSubnets) {
 		t.Errorf("protected lists not reported: %+v", got)
 	}
+	if !slices.Equal(got.AllowedSpaces, g.AllowedSpaces) ||
+		!slices.Equal(got.AllowedZones, g.AllowedZones) ||
+		!slices.Equal(got.AllowedSubnets, []string{"10.1.0.0/24", "2001:db8::/32"}) {
+		t.Errorf("allowed lists not reported: %+v", got)
+	}
 }
 
 // TestDoctorReportEncodesEmptyListsAsArrays pins that an unset list is [] and
@@ -67,7 +75,7 @@ func TestDoctorReportEncodesEmptyListsAsArrays(t *testing.T) {
 	cs := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, Client: client})
 
 	text := resultText(callTool(t, cs, "solidserver_doctor", `{}`))
-	for _, want := range []string{`"toolsets":[]`, `"disabled_tools":[]`, `"hidden_tools":[]`, `"protected_spaces":[]`} {
+	for _, want := range []string{`"toolsets":[]`, `"disabled_tools":[]`, `"hidden_tools":[]`, `"protected_spaces":[]`, `"allowed_spaces":[]`, `"allowed_zones":[]`, `"allowed_subnets":[]`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("doctor output lacks %s: %s", want, text)
 		}

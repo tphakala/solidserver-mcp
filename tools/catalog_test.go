@@ -398,3 +398,96 @@ func assertResourcesAndPromptsMatch(t *testing.T, c *Catalog, instructions strin
 		}
 	}
 }
+
+// TestUnscopedWrites pins which exposed write and delete tools the startup
+// warning names: the ones that none of the configured allow lists constrains.
+// Each row gives the lists that are set and the tools that must, or must not,
+// be named.
+func TestUnscopedWrites(t *testing.T) {
+	spaces := []string{"dev"}
+	zones := []string{"lab.example.com"}
+	subnets := mustPrefixes(t, "10.1.0.0/24")
+	vlanAndUnscoped := []string{
+		"solidserver_vlan_create", "solidserver_vlan_delete", "solidserver_vlan_domain_create",
+		"solidserver_vlan_domain_delete", "solidserver_dhcp_shared_network_create", "solidserver_dhcp_group_create",
+	}
+	tests := []struct {
+		name    string
+		access  policy.Access
+		deny    []string
+		g       *Guardrails
+		want    []string // exact set when non-nil
+		named   []string // must be named
+		unnamed []string // must not be named
+	}{
+		{name: "no allow list", access: policy.AccessFull, g: &Guardrails{ProtectedSpaces: []string{"prod"}}},
+		{name: "nil guardrails", access: policy.AccessFull},
+		{name: "all three lists leave only the tools with no space, zone or subnet", access: policy.AccessFull,
+			g: &Guardrails{AllowedSpaces: spaces, AllowedZones: zones, AllowedSubnets: subnets}, want: vlanAndUnscoped},
+		{name: "spaces only", access: policy.AccessFull, g: &Guardrails{AllowedSpaces: spaces},
+			named: []string{
+				"solidserver_dns_record_create", "solidserver_dns_zone_delete", "solidserver_dhcp_static_add",
+				"solidserver_dhcp_scope_delete", "solidserver_vlan_create", "solidserver_dhcp_group_create",
+			},
+			unnamed: []string{"solidserver_ip_create", "solidserver_ip_update", "solidserver_subnet_delete", "solidserver_space_create", "solidserver_space_delete"}},
+		{name: "zones only", access: policy.AccessFull, g: &Guardrails{AllowedZones: zones},
+			named:   []string{"solidserver_ip_create", "solidserver_space_delete", "solidserver_dhcp_range_create", "solidserver_vlan_delete"},
+			unnamed: []string{"solidserver_dns_record_create", "solidserver_dns_record_update", "solidserver_dns_zone_create", "solidserver_dns_zone_delete"}},
+		{name: "subnets only names the space tools and the DNS tools", access: policy.AccessFull, g: &Guardrails{AllowedSubnets: subnets},
+			named: []string{"solidserver_space_create", "solidserver_space_delete", "solidserver_dns_record_delete"},
+			unnamed: []string{
+				"solidserver_ip_create", "solidserver_subnet_update", "solidserver_dhcp_static_delete",
+				"solidserver_dhcp_shared_network_delete", "solidserver_dhcp_group_delete",
+			}},
+		{name: "a hidden tool is not named", access: policy.AccessFull, deny: []string{"solidserver_vlan_create"},
+			g: &Guardrails{AllowedSpaces: spaces, AllowedZones: zones, AllowedSubnets: subnets}, unnamed: []string{"solidserver_vlan_create"},
+			named: []string{"solidserver_vlan_delete"}},
+		{name: "read access exposes no write tool to name", access: policy.AccessRead, g: &Guardrails{AllowedSpaces: spaces}},
+		{name: "write access never names a delete tool", access: policy.AccessWrite, g: &Guardrails{AllowedSpaces: spaces},
+			named: []string{"solidserver_vlan_create"}, unnamed: []string{"solidserver_vlan_delete", "solidserver_dns_zone_delete"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestCatalog(t, &CatalogOptions{Access: tt.access, DisabledTools: tt.deny, Guardrails: tt.g})
+			got := c.UnscopedWrites()
+			if tt.want != nil && !slices.Equal(got, slices.Sorted(slices.Values(tt.want))) {
+				t.Errorf("unscoped writes\n got: %v\nwant: %v", got, slices.Sorted(slices.Values(tt.want)))
+			}
+			assertNamed(t, got, tt.named, true)
+			assertNamed(t, got, tt.unnamed, false)
+			if tt.want == nil && tt.named == nil && len(got) != 0 {
+				t.Errorf("expected no tool to be named, got %v", got)
+			}
+		})
+	}
+}
+
+// assertNamed checks that each of names is in got when want is true, and absent
+// when it is false.
+func assertNamed(t *testing.T, got, names []string, want bool) {
+	t.Helper()
+	for _, n := range names {
+		if slices.Contains(got, n) != want {
+			t.Errorf("%s: named = %v, want %v (got %v)", n, !want, want, got)
+		}
+	}
+}
+
+// TestWriteScopesCoverEveryWriteTool pins the scope table against the tool
+// table: a new write or delete tool needs an entry (an empty one when no list
+// can scope it), and an entry must name a registered write or delete tool.
+func TestWriteScopesCoverEveryWriteTool(t *testing.T) {
+	for name, et := range expectedTools {
+		if et.class == classRead {
+			continue
+		}
+		if _, ok := writeScopes[name]; !ok {
+			t.Errorf("%s changes appliance state but has no entry in writeScopes", name)
+		}
+	}
+	for name := range writeScopes {
+		if et, ok := expectedTools[name]; !ok || et.class == classRead {
+			t.Errorf("writeScopes names %s, which is not a registered write or delete tool", name)
+		}
+	}
+}

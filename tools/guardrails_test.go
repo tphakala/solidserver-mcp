@@ -1,8 +1,11 @@
 package tools
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,6 +84,254 @@ func TestGuardrails_Checkers(t *testing.T) {
 	}
 	if err := g.CheckProtectedSubnet("172.16.0.0/12"); err != nil {
 		t.Errorf("expected nil for 172.16.0.0/12, got %v", err)
+	}
+}
+
+// mustPrefixes parses allowed-subnet test fixtures.
+func mustPrefixes(t *testing.T, cidrs ...string) []netip.Prefix {
+	t.Helper()
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}
+
+// allowRow is one input of an allow check and whether it must be allowed.
+type allowRow struct {
+	name string
+	in   []string
+	ok   bool
+}
+
+// checkAllowRows runs fn over rows as subtests.
+func checkAllowRows(t *testing.T, rows []allowRow, fn func(in []string) error) {
+	t.Helper()
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			if err := fn(r.in); (err == nil) != r.ok {
+				t.Errorf("%q: allowed = %v, want %v (err %v)", r.in, err == nil, r.ok, err)
+			}
+		})
+	}
+}
+
+// allowTestGuardrails is the guardrail set the TestCheckAllowed tables run
+// against: two spaces, two zones, and prefixes of both families, including two
+// adjacent /25s.
+func allowTestGuardrails(t *testing.T) *Guardrails {
+	t.Helper()
+	return &Guardrails{
+		AllowedSpaces:  []string{" Dev ", "lab"},
+		AllowedZones:   []string{"Lab.Example.com", "other.test"},
+		AllowedSubnets: mustPrefixes(t, "10.1.0.0/25", "10.1.0.128/25", "192.0.2.0/24", "2001:db8::/32"),
+	}
+}
+
+// TestCheckAllowed pins the allow-list polarity: with a list configured, every
+// target that is not clearly inside it is refused, including empty, unparseable,
+// zoned, mapped and other-family input.
+func TestCheckAllowed(t *testing.T) {
+	g := allowTestGuardrails(t)
+	t.Run("space", func(t *testing.T) {
+		checkAllowRows(t, []allowRow{
+			{"exact", []string{"lab"}, true},
+			{"surrounding space is trimmed", []string{"  Dev "}, true},
+			{"a different case is another space", []string{"dev"}, false},
+			{"upper-cased is another space", []string{"LAB"}, false},
+			{"outside", []string{"prod"}, false},
+			{"empty refused", []string{""}, false},
+			{"blank refused", []string{"  "}, false},
+			{"prefix of an allowed name", []string{"la"}, false},
+		}, func(in []string) error { return g.CheckAllowedSpace(in[0]) })
+	})
+	t.Run("zone", func(t *testing.T) {
+		checkAllowRows(t, []allowRow{
+			{"case folded", []string{"LAB.example.com"}, true},
+			{"trailing dot", []string{"other.test."}, true},
+			{"subdomain is another zone", []string{"a.lab.example.com"}, false},
+			{"outside", []string{"corp.internal"}, false},
+			{"empty refused", []string{""}, false},
+			{"lone dot refused", []string{"."}, false},
+		}, func(in []string) error { return g.CheckAllowedZone(in[0]) })
+	})
+	t.Run("address", func(t *testing.T) {
+		checkAllowRows(t, []allowRow{
+			{"inside", []string{"10.1.0.77"}, true},
+			{"padded", []string{" 192.0.2.9 "}, true},
+			{"outside", []string{"10.2.0.1"}, false},
+			{"ipv6 inside", []string{"2001:db8::1"}, true},
+			{"ipv6 against ipv4-only prefixes", []string{"2001:dead::1"}, false},
+			{"zoned ipv6", []string{"2001:db8::1%eth0"}, false},
+			{"v4-mapped ipv6 of an allowed address", []string{"::ffff:10.1.0.5"}, false},
+			{"unparseable", []string{"10.1.0"}, false},
+			{"empty refused", []string{""}, false},
+			{"cidr is not an address", []string{"10.1.0.0/25"}, false},
+		}, func(in []string) error { return g.CheckAllowedAddress(in[0]) })
+	})
+	t.Run("range", func(t *testing.T) {
+		checkAllowRows(t, []allowRow{
+			{"inside one prefix", []string{"10.1.0.10", "10.1.0.20"}, true},
+			{"single address", []string{"10.1.0.10", "10.1.0.10"}, true},
+			{"reversed is normalised", []string{"10.1.0.20", "10.1.0.10"}, true},
+			{"spans two adjacent allowed /25s", []string{"10.1.0.100", "10.1.0.200"}, false},
+			{"end outside", []string{"10.1.0.200", "10.1.1.1"}, false},
+			{"start outside", []string{"9.255.255.255", "10.1.0.5"}, false},
+			{"one end unparseable", []string{"10.1.0.10", "nope"}, false},
+			{"one end empty", []string{"10.1.0.10", ""}, false},
+			{"mixed family", []string{"10.1.0.10", "2001:db8::1"}, false},
+		}, func(in []string) error { return g.CheckAllowedRange(in[0], in[1]) })
+	})
+	t.Run("cidr", func(t *testing.T) {
+		checkAllowRows(t, []allowRow{
+			{"equal to an allowed prefix", []string{"10.1.0.0", "25"}, true},
+			{"narrower than allowed", []string{"192.0.2.64", "26"}, true},
+			{"non-canonical prefix still checked", []string{"192.0.2.0", " 24 "}, true},
+			{"wider than allowed", []string{"10.1.0.0", "24"}, false},
+			{"wider than allowed, much", []string{"10.0.0.0", "8"}, false},
+			{"outside", []string{"198.51.100.0", "24"}, false},
+			{"invalid prefix refused", []string{"10.1.0.0", "33"}, false},
+			{"empty prefix refused", []string{"10.1.0.0", ""}, false},
+			{"unparseable address refused", []string{"nope", "24"}, false},
+			{"zoned address refused", []string{"2001:db8::%eth0", "64"}, false},
+			{"ipv6 inside", []string{"2001:db8:1::", "48"}, true},
+		}, func(in []string) error { return g.CheckAllowedCIDR(in[0], in[1]) })
+	})
+}
+
+// TestCheckAllowedRecordName pins that a record name cannot name another zone
+// than the allowed one the caller passed: a name that is not a single relative
+// label must be the zone or end in it, and an absolute name is held to the same.
+func TestCheckAllowedRecordName(t *testing.T) {
+	g := &Guardrails{AllowedZones: []string{"lab.example.com"}}
+	rows := []struct {
+		name      string
+		zone, rec string
+		wantOK    bool
+	}{
+		{"relative label", "lab.example.com", "www", true},
+		{"zone apex marker", "lab.example.com", "@", true},
+		{"wildcard label", "lab.example.com", "*", true},
+		{"fqdn in the zone", "lab.example.com", "www.lab.example.com", true},
+		{"absolute fqdn in the zone", "lab.example.com", "www.lab.example.com.", true},
+		{"case folded", "LAB.Example.com.", "WWW.Lab.EXAMPLE.com", true},
+		{"the zone itself", "lab.example.com", "lab.example.com", true},
+		{"padded", "lab.example.com", "  www.lab.example.com ", true},
+		{"fqdn in another zone", "lab.example.com", "www.other.test", false},
+		{"absolute fqdn in another zone", "lab.example.com", "www.other.test.", false},
+		{"absolute single label is a top-level name", "lab.example.com", "www.", false},
+		{"suffix without a label boundary", "lab.example.com", "evil-lab.example.com", false},
+		{"dotted relative name is ambiguous", "lab.example.com", "a.b", false},
+		{"empty", "lab.example.com", "", false},
+		{"blank", "lab.example.com", "  ", false},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			if err := g.CheckAllowedRecordName(r.zone, r.rec); (err == nil) != r.wantOK {
+				t.Errorf("CheckAllowedRecordName(%q, %q) = %v, want allowed %v", r.zone, r.rec, err, r.wantOK)
+			}
+		})
+	}
+	if err := (&Guardrails{}).CheckAllowedRecordName("lab.example.com", "www.other.test"); err != nil {
+		t.Errorf("no allowed zones must never refuse, got %v", err)
+	}
+	if err := g.CheckAllowedRecordName("lab.example.com", "www.other.test"); err == nil || strings.Contains(err.Error(), "other.test") {
+		t.Errorf("refusal must exist and must not quote the name: %v", err)
+	}
+}
+
+// TestCheckAllowedMappedAddressAgainstWideIPv6Prefix pins that an IPv4-mapped
+// IPv6 address is refused even when an allowed IPv6 prefix such as ::/0 would
+// contain it: the allow lists admit plain addresses only.
+func TestCheckAllowedMappedAddressAgainstWideIPv6Prefix(t *testing.T) {
+	g := &Guardrails{AllowedSubnets: mustPrefixes(t, "::/0")}
+	if err := g.CheckAllowedAddress("2001:db8::1"); err != nil {
+		t.Fatalf("a plain IPv6 address inside ::/0 must be allowed: %v", err)
+	}
+	if err := g.CheckAllowedAddress("::ffff:10.1.0.5"); err == nil {
+		t.Error("IPv4-mapped address allowed by ::/0")
+	}
+	if err := g.CheckAllowedRange("::ffff:10.1.0.5", "::ffff:10.1.0.9"); err == nil {
+		t.Error("IPv4-mapped range allowed by ::/0")
+	}
+	if err := g.CheckAllowedCIDR("::ffff:10.1.0.0", "120"); err == nil {
+		t.Error("IPv4-mapped CIDR allowed by ::/0")
+	}
+}
+
+// TestOverlappingProtectedPrefix pins the helper the resize guard uses to name
+// the configured entry instead of quoting the resolved CIDR.
+func TestOverlappingProtectedPrefix(t *testing.T) {
+	g := &Guardrails{ProtectedSubnets: []string{"not-a-prefix", " 10.5.0.0/16 "}}
+	tests := []struct {
+		name, cidr string
+		want       string
+		ok         bool
+	}{
+		{"grow that swallows the entry", "10.0.0.0/8", " 10.5.0.0/16 ", true},
+		{"inside the entry", "10.5.1.0/24", " 10.5.0.0/16 ", true},
+		{"disjoint", "10.6.0.0/16", "", false},
+		{"other family", "2001:db8::/32", "", false},
+		{"unparseable cidr", "10.5.0.0", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := g.overlappingProtectedPrefix(tt.cidr)
+			if got != tt.want || ok != tt.ok {
+				t.Errorf("overlappingProtectedPrefix(%q) = %q, %v; want %q, %v", tt.cidr, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+	if _, ok := (&Guardrails{}).overlappingProtectedPrefix("10.5.0.0/16"); ok {
+		t.Error("no protected subnets must never overlap")
+	}
+}
+
+// TestSubnetCreateProtectedAddressWithoutPrefix pins that a subnet_create that
+// omits the prefix is still checked against the protected subnets by its bare
+// address, before validation rejects the missing prefix.
+func TestSubnetCreateProtectedAddressWithoutPrefix(t *testing.T) {
+	client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+	g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
+	res, _, err := subnetCreateHandler(client, testLogger(), g)(t.Context(), nil, SubnetCreateInput{Space: "dev", Address: "10.1.0.0", Name: "n"})
+	assertRefusal(t, res, err, "protected subnet")
+	if len(fake.paths()) != 0 {
+		t.Errorf("appliance was called despite the refusal: %v", fake.paths())
+	}
+}
+
+// TestCheckAllowedUnconfigured pins that an unset list restricts nothing, even
+// for input every configured list would refuse, and that a nil Guardrails is
+// safe.
+func TestCheckAllowedUnconfigured(t *testing.T) {
+	for _, empty := range []*Guardrails{nil, {}} {
+		if err := errors.Join(
+			empty.CheckAllowedSpace(""), empty.CheckAllowedZone(""),
+			empty.CheckAllowedAddress("not-an-ip"), empty.CheckAllowedRange("x", "y"),
+			empty.CheckAllowedCIDR("x", "y"),
+		); err != nil {
+			t.Errorf("unconfigured guardrails refused: %v", err)
+		}
+	}
+}
+
+// TestAllowRefusalsNameTheListNotTheTarget pins that the refusal text never
+// quotes the value that was checked: handlers pass values the appliance
+// resolved, and the server's own voice must not echo them.
+func TestAllowRefusalsNameTheListNotTheTarget(t *testing.T) {
+	g := allowTestGuardrails(t)
+	for _, err := range []error{
+		g.CheckAllowedSpace("secret-space"), g.CheckAllowedZone("secret.zone"),
+		g.CheckAllowedAddress("203.0.113.77"), g.CheckAllowedRange("203.0.113.1", "203.0.113.77"),
+		g.CheckAllowedCIDR("203.0.113.0", "24"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "SOLIDSERVER_ALLOWED_") {
+			t.Errorf("refusal %v does not name its list", err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "203.0.113") {
+			t.Errorf("refusal quotes its target: %v", err)
+		}
 	}
 }
 
@@ -507,6 +758,9 @@ func TestSubnetUpdateGuardrailLookup(t *testing.T) {
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := subnetUpdateHandler(client, logger, g)(t.Context(), nil, SubnetUpdateInput{SubnetID: 7, Prefix: "8"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
+		// The resized CIDR is built from the resolved start, so the refusal must
+		// quote only the caller's subnet_id and prefix and the configured entry.
+		assertRefusalOmits(t, res, "10.0.0.0", "10.0.0.255")
 		if fakeCalled(fake, editPath) {
 			t.Error("edit endpoint was called despite the resize guardrail refusal")
 		}
@@ -637,7 +891,7 @@ func TestDhcpScopeDeleteResolvesExtent(t *testing.T) {
 		// actually returns, which the guard must ignore in favour of the dotted
 		// scope_net_addr + scope_size.
 		client, fake := newFakeAppliance(t, http.StatusOK,
-			`{"data":[{"scope_net_addr":"10.0.0.0","scope_size":"16777216","scope_start_address_addr":"0a000000","scope_end_address_addr":"0affffff"}]}`)
+			`{"data":[{"scope_id":"41","server_id":"3","server_name":"dhcp1","scope_net_addr":"10.0.0.0","scope_size":"16777216","scope_start_address_addr":"0a000000","scope_end_address_addr":"0affffff"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpScopeDeleteHandler(client, logger, g)(t.Context(), nil, DhcpScopeDeleteInput{Server: "dhcp1", Address: "10.0.0.0"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
@@ -652,7 +906,7 @@ func TestDhcpScopeDeleteResolvesExtent(t *testing.T) {
 
 	t.Run("proceeds when the scope does not overlap", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK,
-			`{"data":[{"scope_net_addr":"192.0.2.0","scope_size":"256"}]}`)
+			`{"data":[{"scope_id":"41","server_id":"3","server_name":"dhcp1","scope_net_addr":"192.0.2.0","scope_size":"256"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpScopeDeleteHandler(client, logger, g)(t.Context(), nil, DhcpScopeDeleteInput{Server: "dhcp1", Address: "192.0.2.0"})
 		if err != nil {
@@ -680,7 +934,7 @@ func TestDhcpScopeDeleteResolvesExtent(t *testing.T) {
 		// from the dotted fields; the delete must be refused rather than proceed on
 		// an unverifiable extent.
 		client, fake := newFakeAppliance(t, http.StatusOK,
-			`{"data":[{"scope_net_addr":"192.0.2.0"}]}`)
+			`{"data":[{"scope_id":"41","server_id":"3","server_name":"dhcp1","scope_net_addr":"192.0.2.0"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpScopeDeleteHandler(client, logger, g)(t.Context(), nil, DhcpScopeDeleteInput{Server: "dhcp1", Address: "192.0.2.0"})
 		assertRefusal(t, res, err, "resolved no usable address extent")
@@ -695,6 +949,31 @@ func TestDhcpScopeDeleteResolvesExtent(t *testing.T) {
 // deleting it can take its member scopes with it, so the member scopes are
 // resolved from the appliance and the delete is refused when any overlaps a
 // protected subnet, and fails closed when a member scope has no usable extent.
+// The shared network and group delete guards resolve the object by server and
+// name before they look its members up. These replies resolve "campus" and
+// "printers" on "dhcp1" to ids 7 and 5; member rows must carry that id.
+const (
+	sharedNetworkObjectPath = "/api/v2.0/dhcp/sharednetwork/list"
+	groupObjectPath         = "/api/v2.0/dhcp/group/list"
+	sharedNetworkObject     = `{"data":[{"sharednetwork_id":"7","sharednetwork_name":"campus","server_id":"3","server_name":"dhcp1"}]}`
+	groupObject             = `{"data":[{"group_id":"5","group_name":"printers","server_id":"3","server_name":"dhcp1"}]}`
+)
+
+// assertMemberWheres pins the two WHERE filters the fake appliance ignores: the
+// object lookup scopes to the object's name and server, and the member lookup
+// scopes to the object's id. A filter that matched zero rows in production would
+// fail the guard open (issue #53).
+func assertMemberWheres(t *testing.T, fake *fakeAppliance, objectPath, wantObject, memberPath, wantMember string) {
+	t.Helper()
+	objWhere := resolveWhere(t, fake, objectPath)
+	if !strings.Contains(objWhere, wantObject) || !strings.Contains(objWhere, "server_name='dhcp1'") {
+		t.Errorf("object WHERE did not scope to %s and the server: %q", wantObject, objWhere)
+	}
+	if memWhere := resolveWhere(t, fake, memberPath); !strings.Contains(memWhere, wantMember) {
+		t.Errorf("member WHERE did not scope to %s: %q", wantMember, memWhere)
+	}
+}
+
 func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 	const listPath = "/api/v2.0/dhcp/scope/list"
 	const deletePath = "/api/v2.0/dhcp/sharednetwork/delete"
@@ -702,7 +981,8 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 
 	t.Run("refuses when a member scope overlaps a protected subnet", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK,
-			`{"data":[{"scope_net_addr":"10.5.0.0","scope_size":"256"}]}`)
+			`{"data":[{"scope_net_addr":"10.5.0.0","scope_size":"256","sharednetwork_id":"7"}]}`)
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
@@ -720,7 +1000,8 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 		// sharednetwork/delete returns a delete-success body, so the mutation does
 		// not decode the resolve body as its own success type.
 		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
-		fake.setResponse(listPath, http.StatusOK, `{"data":[{"scope_net_addr":"192.0.2.0","scope_size":"256"}]}`)
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
+		fake.setResponse(listPath, http.StatusOK, `{"data":[{"scope_net_addr":"192.0.2.0","scope_size":"256","sharednetwork_id":"7"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"sharednetwork_id":"7"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
@@ -731,8 +1012,8 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
 		out := decodeFenced[DhcpSharedNetworkDeleteOut](t, res)
-		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
-			t.Errorf("expected scope/list then sharednetwork/delete in order, got %v", got)
+		if got := fake.paths(); !slices.Equal(got, []string{sharedNetworkObjectPath, listPath, deletePath}) {
+			t.Errorf("expected sharednetwork/list, scope/list, then sharednetwork/delete in order, got %v", got)
 		}
 		// Per-path fidelity: the mutation decodes the sharednetwork/delete body, not
 		// the scope/list resolve body it would otherwise share.
@@ -740,6 +1021,24 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 			t.Errorf("delete result did not decode the sharednetwork/delete body: %+v", out.Data)
 		}
 	})
+}
+
+// TestDhcpScopeDeleteFailsClosedOnLookupError pins that a failed scope/list
+// extent lookup refuses the delete instead of letting it through unchecked.
+func TestDhcpScopeDeleteFailsClosedOnLookupError(t *testing.T) {
+	const listPath = "/api/v2.0/dhcp/scope/list"
+	const deletePath = "/api/v2.0/dhcp/scope/delete"
+	logger := testLogger()
+	client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+	fake.setResponse(listPath, http.StatusInternalServerError, `{"errno":"1","errmsg":"boom"}`)
+	g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
+	res, _, err := dhcpScopeDeleteHandler(client, logger, g)(t.Context(), nil, DhcpScopeDeleteInput{Server: "dhcp1", Address: "192.0.2.0"})
+	if err != nil || res == nil || !res.IsError {
+		t.Fatalf("expected an error result when the lookup fails, got %v, %v", res, err)
+	}
+	if fakeCalled(fake, deletePath) {
+		t.Error("delete endpoint was called despite a failed extent lookup")
+	}
 }
 
 // TestDhcpSharedNetworkDeleteGuardEdgeCases covers the shared-network delete
@@ -757,6 +1056,7 @@ func TestDhcpSharedNetworkDeleteGuardEdgeCases(t *testing.T) {
 		// and the delete proceeds. This exercises the empty-resolve branch a
 		// wrong WHERE filter would also hit, so it is paired with the WHERE check.
 		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"sharednetwork_id":"9"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
@@ -769,14 +1069,12 @@ func TestDhcpSharedNetworkDeleteGuardEdgeCases(t *testing.T) {
 		// Pin the resolve WHERE clause: the fake ignores it, so only this assertion
 		// catches a filter that matched zero rows in production and let a protected
 		// member scope slip through (fail-open).
-		where := resolveWhere(t, fake, listPath)
-		if !strings.Contains(where, "sharednetwork_name='campus'") || !strings.Contains(where, "server_name='dhcp1'") {
-			t.Errorf("resolve WHERE did not scope to the shared network and server: %q", where)
-		}
+		assertMemberWheres(t, fake, sharedNetworkObjectPath, "sharednetwork_name='campus'", listPath, "sharednetwork_id='7'")
 	})
 
 	t.Run("fails closed when the resolve call errors", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"sharednetwork_id":"1"}]}`)
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
 		fake.setResponse(listPath, http.StatusInternalServerError, `{"errno":"1","errmsg":"boom"}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
@@ -793,7 +1091,8 @@ func TestDhcpSharedNetworkDeleteGuardEdgeCases(t *testing.T) {
 
 	t.Run("fails closed when a member scope has no derivable extent", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK,
-			`{"data":[{"scope_net_addr":"192.0.2.0"}]}`)
+			`{"data":[{"scope_net_addr":"192.0.2.0","sharednetwork_id":"7"}]}`)
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
 		assertRefusal(t, res, err, "resolved no usable address extent")
@@ -804,6 +1103,7 @@ func TestDhcpSharedNetworkDeleteGuardEdgeCases(t *testing.T) {
 
 	t.Run("fails closed when the member-scope page is truncated at the cap", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK, scopeRowsBody(t, maxListLimit))
+		fake.setResponse(sharedNetworkObjectPath, http.StatusOK, sharedNetworkObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
 		assertRefusal(t, res, err, "more than can be enumerated")
@@ -824,7 +1124,8 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 	logger := testLogger()
 
 	t.Run("refuses when a member reservation is inside a protected subnet", func(t *testing.T) {
-		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"static_addr":"10.5.0.10"}]}`)
+		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"static_addr":"10.5.0.10","group_id":"5"}]}`)
+		fake.setResponse(groupObjectPath, http.StatusOK, groupObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
 		assertRefusal(t, res, err, "protected subnet")
@@ -838,7 +1139,8 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 
 	t.Run("proceeds when no member reservation is protected", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
-		fake.setResponse(listPath, http.StatusOK, `{"data":[{"static_addr":"192.0.2.50"}]}`)
+		fake.setResponse(groupObjectPath, http.StatusOK, groupObject)
+		fake.setResponse(listPath, http.StatusOK, `{"data":[{"static_addr":"192.0.2.50","group_id":"5"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"group_id":"3"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
@@ -849,8 +1151,8 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
 		out := decodeFenced[DhcpGroupDeleteOut](t, res)
-		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
-			t.Errorf("expected static/list then group/delete in order, got %v", got)
+		if got := fake.paths(); !slices.Equal(got, []string{groupObjectPath, listPath, deletePath}) {
+			t.Errorf("expected group/list, static/list, then group/delete in order, got %v", got)
 		}
 		// Per-path fidelity: the mutation decodes the group/delete body, not the
 		// static/list resolve body it would otherwise share.
@@ -860,7 +1162,8 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 	})
 
 	t.Run("fails closed when a member reservation has no address", func(t *testing.T) {
-		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"static_name":"noaddr"}]}`)
+		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"static_name":"noaddr","group_id":"5"}]}`)
+		fake.setResponse(groupObjectPath, http.StatusOK, groupObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
 		assertRefusal(t, res, err, "resolved no usable address")
@@ -881,6 +1184,7 @@ func TestDhcpGroupDeleteGuardEdgeCases(t *testing.T) {
 
 	t.Run("proceeds when the group has no member reservations", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
+		fake.setResponse(groupObjectPath, http.StatusOK, groupObject)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"group_id":"5"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
@@ -892,14 +1196,12 @@ func TestDhcpGroupDeleteGuardEdgeCases(t *testing.T) {
 		}
 		// Pin the resolve WHERE, which the fake ignores: a filter that matched zero
 		// rows in production would fail open and only this assertion catches it.
-		where := resolveWhere(t, fake, listPath)
-		if !strings.Contains(where, "group_name='printers'") || !strings.Contains(where, "server_name='dhcp1'") {
-			t.Errorf("resolve WHERE did not scope to the group and server: %q", where)
-		}
+		assertMemberWheres(t, fake, groupObjectPath, "group_name='printers'", listPath, "group_id='5'")
 	})
 
 	t.Run("fails closed when the reservation page is truncated at the cap", func(t *testing.T) {
 		client, fake := newFakeAppliance(t, http.StatusOK, staticRowsBody(t, maxListLimit))
+		fake.setResponse(groupObjectPath, http.StatusOK, groupObject)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
 		assertRefusal(t, res, err, "more than can be enumerated")
@@ -1082,6 +1384,8 @@ func TestGuardrails_ProtectedObjectRefusal(t *testing.T) {
 // rows and fail a protected-member delete open (issue #53), or send an IPAM list
 // a column the appliance rejects with HTTP 400 (issues #56 and #74).
 func TestFilterColumnsBoundToSDK(t *testing.T) {
+	// The shared network and group lookup columns are pinned through the
+	// requests the delete handlers send: see assertMemberWheres.
 	cases := []struct {
 		name string
 		got  string
@@ -1089,9 +1393,6 @@ func TestFilterColumnsBoundToSDK(t *testing.T) {
 	}{
 		{"scope server", dhcpScopeServerColumn, "server_name"},
 		{"scope net addr", dhcpScopeNetAddrColumn, "scope_net_addr"},
-		{"scope shared network", dhcpScopeSharedNetworkColumn, "sharednetwork_name"},
-		{"static server", dhcpStaticServerColumn, "server_name"},
-		{"static group", dhcpStaticGroupColumn, "group_name"},
 		{"network space", ipamNetworkSpaceColumn, "space_name"},
 		{"network start", ipamNetworkStartColumn, "network_start_hostaddr"},
 		{"network terminal", ipamNetworkTerminalColumn, "network_is_terminal"},

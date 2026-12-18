@@ -273,9 +273,11 @@ func registerDhcpTools(r *policy.Registrar, client *services.APIClientWrapper, l
 			"the scope's IPv4 network address. This is destructive and cannot be undone from this " +
 			"server; deleting a scope also removes the ranges and options configured inside it, so the " +
 			"server stops serving that subnet. Audit what the scope contains with " +
-			"solidserver_dhcp_range_list first. The scope's real size is resolved from the appliance so " +
-			"the deletion is checked against protected-subnet rules for its whole range. Returns a " +
-			"confirmation message.",
+			"solidserver_dhcp_range_list first. When protected or allowed subnets are configured, the scope " +
+			"is first resolved by its exact server and network address (it must match exactly one scope), " +
+			"its real size is taken from the appliance, and the delete is refused if the scope does not " +
+			"resolve or its whole range overlaps a protected subnet or reaches outside the allowed " +
+			"subnets. Returns a confirmation message.",
 	}, dhcpScopeDeleteHandler(client, logger, g))
 
 	policy.AddTool(r, policy.Delete, &mcp.Tool{
@@ -321,9 +323,11 @@ func registerDhcpTools(r *policy.Registrar, client *services.APIClientWrapper, l
 		Description: "Permanently removes a DHCP shared network from a server, identified by the server name " +
 			"and the shared network name. This is destructive and cannot be undone from this server. " +
 			"Depending on the appliance, deleting a shared network can also remove the scopes grouped " +
-			"under it, so audit its members with solidserver_dhcp_scope_list first. When protected subnets " +
-			"are configured, the member scopes are resolved and the delete is refused if any encloses or " +
-			"overlaps a protected subnet. Returns a confirmation message.",
+			"under it, so audit its members with solidserver_dhcp_scope_list first. When protected or allowed " +
+			"subnets are configured, the shared network is first resolved by its exact server and name (it " +
+			"must match exactly one object), its member scopes are looked up by id, and the delete is " +
+			"refused if the object does not resolve or any member encloses or overlaps a protected subnet " +
+			"or reaches outside the allowed subnets. Returns a confirmation message.",
 	}, dhcpSharedNetworkDeleteHandler(client, logger, g))
 
 	policy.AddTool(r, policy.Read, &mcp.Tool{
@@ -355,9 +359,11 @@ func registerDhcpTools(r *policy.Registrar, client *services.APIClientWrapper, l
 		Description: "Permanently removes a DHCP group from a server, identified by the server name and the " +
 			"group name. This is destructive and cannot be undone from this server. Depending on the " +
 			"appliance, deleting a group can also remove the static reservations gathered under it, so " +
-			"audit its members with solidserver_dhcp_static_list first. When protected subnets are " +
-			"configured, the member reservations are resolved and the delete is refused if any address " +
-			"falls inside a protected subnet. Returns a confirmation message.",
+			"audit its members with solidserver_dhcp_static_list first. When protected or allowed subnets " +
+			"are configured, the group is first resolved by its exact server and name (it must match " +
+			"exactly one object), its member reservations are looked up by id, and the delete is refused " +
+			"if the object does not resolve or any address falls inside a protected subnet or outside the " +
+			"allowed subnets. Returns a confirmation message.",
 	}, dhcpGroupDeleteHandler(client, logger, g))
 
 	policy.AddTool(r, policy.Read, &mcp.Tool{
@@ -473,7 +479,12 @@ func dhcpLeaseListHandler(client *services.APIClientWrapper, logger *slog.Logger
 
 func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticAddInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticAddInput) (*mcp.CallToolResult, any, error) {
+		in.IP = strings.TrimSpace(in.IP)
+
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(in.IP); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -527,6 +538,9 @@ func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		prefix := strings.TrimSpace(in.Prefix)
 
 		if err := g.CheckProtectedSubnetCIDR(address, prefix); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedCIDR(address, prefix); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -615,9 +629,15 @@ func validateDhcpRangeCreateInput(in *DhcpRangeCreateInput) error {
 
 func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeCreateInput) (*mcp.CallToolResult, any, error) {
+		in.Start = strings.TrimSpace(in.Start)
+		in.End = strings.TrimSpace(in.End)
+
 		// A range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if err := g.CheckProtectedRange(in.Start, in.End); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedRange(in.Start, in.End); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -660,13 +680,17 @@ func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpScopeDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeDeleteInput) (*mcp.CallToolResult, any, error) {
 		address := strings.TrimSpace(in.Address)
+		in.Server = strings.TrimSpace(in.Server)
 
 		// Cheap first pass: catches deleting a scope whose network address sits
-		// inside a protected subnet, without a lookup. The delete API identifies
-		// the scope by server + net address only (no prefix), so the scope's real
-		// size is unknown from the input; the enclosing case is handled by
-		// resolving the true extent below.
+		// inside a protected subnet, or outside the allowed subnets, without a
+		// lookup. The delete API identifies the scope by server + net address only
+		// (no prefix), so the scope's real size is unknown from the input; the
+		// enclosing case is handled by resolving the true extent below.
 		if err := g.CheckProtectedSubnet(address); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(address); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -677,19 +701,25 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 			return validationErrorResult(err), nil, nil
 		}
 
-		// Resolve the scope's real extent from the appliance and refuse if it
-		// encloses or overlaps a protected subnet. A caller-supplied prefix could
-		// be narrowed to dodge this, so the size is taken from the appliance, not
-		// the input.
-		if res := applyDhcpScopeDeleteExtentProtection(ctx, client, logger, g, in.Server, address); res != nil {
+		// With any subnet rule configured, resolve the scope itself by exact
+		// server and address, take its real extent from the appliance and refuse
+		// if it encloses or overlaps a protected subnet or reaches outside the
+		// allowed subnets. A caller-supplied prefix could be narrowed to dodge
+		// this, so the size is taken from the appliance, not the input. The delete
+		// then goes by the resolved id.
+		target, res := applyDhcpScopeDeleteExtentProtection(ctx, client, logger, g, in.Server, address)
+		if res != nil {
 			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP scope", "server", in.Server, "address", address)
 		authCtx := client.AuthContext(ctx)
-		req := client.DhcpAPI.DhcpScopeDelete(authCtx).
-			ServerName(in.Server).
-			ScopeNetAddr(address)
+		req := client.DhcpAPI.DhcpScopeDelete(authCtx)
+		if target != nil {
+			req = req.ScopeId(target.id).ServerId(target.serverID)
+		} else {
+			req = req.ServerName(in.Server).ScopeNetAddr(address)
+		}
 
 		resp, httpResp, err := req.Execute()
 		closeBody(httpResp)
@@ -715,56 +745,90 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 // protected-member delete open (issue #53); a JSON-tag value change that keeps
 // the field name is caught by TestFilterColumnsBoundToSDK instead. The
 // scope columns come from the scope-list model and the static columns from the
-// static-list model, matching what each guard's member query filters against.
+// static-list model, matching what each guard's member query filters against;
+// the shared network and group columns come from their own list models and
+// resolve the object that a delete then targets by id.
 var (
-	dhcpScopeServerColumn        = sdsColumn[sdsclient.DataInnerDhcpScopeData]("ServerName")
-	dhcpScopeNetAddrColumn       = sdsColumn[sdsclient.DataInnerDhcpScopeData]("ScopeNetAddr")
-	dhcpScopeSharedNetworkColumn = sdsColumn[sdsclient.DataInnerDhcpScopeData]("SharednetworkName")
-	dhcpStaticServerColumn       = sdsColumn[sdsclient.DataInnerDhcpStaticData]("ServerName")
-	dhcpStaticGroupColumn        = sdsColumn[sdsclient.DataInnerDhcpStaticData]("GroupName")
+	dhcpScopeServerColumn          = sdsColumn[sdsclient.DataInnerDhcpScopeData]("ServerName")
+	dhcpScopeNetAddrColumn         = sdsColumn[sdsclient.DataInnerDhcpScopeData]("ScopeNetAddr")
+	dhcpScopeSharedNetworkIDColumn = sdsColumn[sdsclient.DataInnerDhcpScopeData]("SharednetworkId")
+	dhcpStaticGroupIDColumn        = sdsColumn[sdsclient.DataInnerDhcpStaticData]("GroupId")
+	dhcpSharedNetworkNameColumn    = sdsColumn[sdsclient.DataInnerDhcpSharednetworkData]("SharednetworkName")
+	dhcpSharedNetworkServerColumn  = sdsColumn[sdsclient.DataInnerDhcpSharednetworkData]("ServerName")
+	dhcpGroupNameColumn            = sdsColumn[sdsclient.DataInnerDhcpGroupData]("GroupName")
+	dhcpGroupServerColumn          = sdsColumn[sdsclient.DataInnerDhcpGroupData]("ServerName")
 )
 
-// applyDhcpScopeDeleteExtentProtection refuses a scope delete when any scope at
-// (server, netAddr) encloses or overlaps a protected subnet. It is a no-op
-// (returns nil) when no protected subnets are configured or there is no client,
-// so the caller can invoke it unconditionally.
-func applyDhcpScopeDeleteExtentProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, netAddr string) *mcp.CallToolResult {
-	if client == nil || g == nil || len(g.ProtectedSubnets) == 0 {
-		return nil
+// resolveDhcpScope looks the scope up by exact server and net address and
+// returns the target a delete must be sent with and the scope's extent. It
+// needs exactly one row (see resolveDhcpObject): a scope delete names a scope by
+// server and net address only, so a lookup that matched a different row set
+// than the delete would remove must not be trusted.
+func resolveDhcpScope(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, netAddr string) (dhcpDeleteTarget, addrExtent, *mcp.CallToolResult) {
+	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpScopeNetAddrColumn, EscapeWhereValue(netAddr), dhcpScopeServerColumn, EscapeWhereValue(server))
+	resp, httpResp, apiErr := client.DhcpAPI.DhcpScopeList(client.AuthContext(ctx)).Where(where).Limit(objectProbeLimit).Execute()
+	closeBody(httpResp)
+	if apiErr != nil {
+		logger.Error("API error", "tool", "solidserver_dhcp_scope_delete", "error", apiErr)
+		return dhcpDeleteTarget{}, addrExtent{}, apiErrorResult(apiErr, httpResp)
 	}
-	extents, errResult := lookupDhcpScopeExtents(ctx, client, logger, server, netAddr)
+	var rows []dhcpObjectRow
+	if resp != nil {
+		for i := range resp.Data {
+			r := &resp.Data[i]
+			rows = append(rows, dhcpObjectRow{id: r.ScopeId, name: r.ScopeNetAddr, serverID: r.ServerId, serverName: r.ServerName})
+		}
+	}
+	target, errResult := resolveDhcpObject("scope", netAddr, server, rows)
 	if errResult != nil {
-		return errResult
+		return dhcpDeleteTarget{}, addrExtent{}, errResult
 	}
-	for _, e := range extents {
-		// A resolved scope with no usable extent cannot be checked; fail closed
-		// rather than let an unverifiable delete through (matching subnet_update).
-		if !e.parseable() {
-			return errorResult("cannot verify protected-subnet rules: a scope at %q resolved no usable address extent", netAddr)
-		}
-		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
-			return errorResult("cannot delete scope at %q overlapping protected subnet %q", netAddr, p)
-		}
-	}
-	return nil
+	start, end := scopeRowExtent(&resp.Data[0])
+	return target, addrExtent{start: start, end: end}, nil
 }
 
-// lookupDhcpScopeExtents returns the inclusive [start, end] extents of the
-// scopes matching (server, netAddr). A (server, netAddr) pair is normally one
-// scope, but all matches are returned so every candidate the delete could hit
-// is checked. A miss returns no extents and a nil error: nothing to protect and
-// the delete itself reports the miss.
-func lookupDhcpScopeExtents(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, netAddr string) ([]addrExtent, *mcp.CallToolResult) {
-	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpScopeNetAddrColumn, EscapeWhereValue(netAddr), dhcpScopeServerColumn, EscapeWhereValue(server))
-	return runDhcpScopeExtentQuery(ctx, client, logger, "solidserver_dhcp_scope_delete", where)
+// applyDhcpScopeDeleteExtentProtection guards a scope delete when any protected
+// or allowed subnet is configured. It resolves the scope by exact server and
+// address, then refuses the delete when its extent is unusable, encloses or
+// overlaps a protected subnet, or reaches outside the allowed subnets, and
+// returns the target the delete must be sent with. A scope that does not
+// resolve to exactly one row is refused under both kinds of rule. With no subnet
+// rule configured, or no client, it returns nil and nil and the caller deletes
+// by server and address, with no lookup.
+func applyDhcpScopeDeleteExtentProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, netAddr string) (*dhcpDeleteTarget, *mcp.CallToolResult) {
+	if client == nil || !g.hasSubnetRules() {
+		return nil, nil
+	}
+	target, e, errResult := resolveDhcpScope(ctx, client, logger, server, netAddr)
+	if errResult != nil {
+		return nil, errResult
+	}
+	// A resolved scope with no usable extent cannot be checked; fail closed
+	// rather than let an unverifiable delete through (matching subnet_update).
+	if !e.parseable() {
+		return nil, errorResult("cannot verify subnet rules: a scope at %q resolved no usable address extent", netAddr)
+	}
+	if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
+		return nil, errorResult("cannot delete scope at %q overlapping protected subnet %q", netAddr, p)
+	}
+	if err := g.CheckAllowedRange(e.start, e.end); err != nil {
+		return nil, errorResult("cannot delete scope at %q: %v", netAddr, err)
+	}
+	return &target, nil
 }
 
 func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Start = strings.TrimSpace(in.Start)
+		in.End = strings.TrimSpace(in.End)
+
 		// The range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if p, ok := g.overlappingProtectedSubnet(in.Start, in.End); ok {
 			return errorResult("cannot delete a range %q-%q overlapping protected subnet %q", in.Start, in.End, p), nil, nil
+		}
+		if err := g.CheckAllowedRange(in.Start, in.End); err != nil {
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := validateDhcpRangeDeleteInput(&in); err != nil {
@@ -805,7 +869,12 @@ func validateDhcpRangeDeleteInput(in *DhcpRangeDeleteInput) error {
 
 func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.IP = strings.TrimSpace(in.IP)
+
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(in.IP); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -941,6 +1010,9 @@ func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *s
 
 func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpSharedNetworkDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Server = strings.TrimSpace(in.Server)
+		in.Name = strings.TrimSpace(in.Name)
+
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -949,17 +1021,25 @@ func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *s
 		}
 
 		// A shared network carries no address of its own, but deleting it can
-		// take its member scopes with it, so resolve those scopes and refuse if
-		// any overlaps a protected subnet before the destructive call.
-		if res := applyDhcpSharedNetworkDeleteExtentProtection(ctx, client, logger, g, in.Server, in.Name); res != nil {
+		// take its member scopes with it. With any subnet rule configured, resolve
+		// the shared network itself, look its member scopes up by id, and refuse
+		// if any overlaps a protected subnet or reaches outside the allowed
+		// subnets before the destructive call; the delete then goes by the same
+		// id. With allowed subnets configured, a shared network that resolves no
+		// member scope is refused: it cannot be shown to be inside them.
+		target, res := applyDhcpSharedNetworkDeleteExtentProtection(ctx, client, logger, g, in.Server, in.Name)
+		if res != nil {
 			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP shared network", "server", in.Server, "name", in.Name)
 		authCtx := client.AuthContext(ctx)
-		req := client.DhcpAPI.DhcpSharednetworkDelete(authCtx).
-			ServerName(in.Server).
-			SharednetworkName(in.Name)
+		req := client.DhcpAPI.DhcpSharednetworkDelete(authCtx)
+		if target != nil {
+			req = req.SharednetworkId(target.id).ServerId(target.serverID)
+		} else {
+			req = req.ServerName(in.Server).SharednetworkName(in.Name)
+		}
 
 		resp, httpResp, err := req.Execute()
 		closeBody(httpResp)
@@ -1014,6 +1094,9 @@ func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 
 func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpGroupDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Server = strings.TrimSpace(in.Server)
+		in.Name = strings.TrimSpace(in.Name)
+
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -1022,17 +1105,25 @@ func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		}
 
 		// A group carries no address of its own, but deleting it can take its
-		// member static reservations with it, so resolve those reservations and
-		// refuse if any address sits inside a protected subnet.
-		if res := applyDhcpGroupDeleteStaticProtection(ctx, client, logger, g, in.Server, in.Name); res != nil {
+		// member static reservations with it. With any subnet rule configured,
+		// resolve the group itself, look its reservations up by id, and refuse if
+		// any address sits inside a protected subnet or outside the allowed
+		// subnets; the delete then goes by the same id. With allowed subnets
+		// configured, a group that resolves no member reservation is refused, for
+		// the same reason as a shared network.
+		target, res := applyDhcpGroupDeleteStaticProtection(ctx, client, logger, g, in.Server, in.Name)
+		if res != nil {
 			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP group", "server", in.Server, "name", in.Name)
 		authCtx := client.AuthContext(ctx)
-		req := client.DhcpAPI.DhcpGroupDelete(authCtx).
-			ServerName(in.Server).
-			GroupName(in.Name)
+		req := client.DhcpAPI.DhcpGroupDelete(authCtx)
+		if target != nil {
+			req = req.GroupId(target.id).ServerId(target.serverID)
+		} else {
+			req = req.ServerName(in.Server).GroupName(in.Name)
+		}
 
 		resp, httpResp, err := req.Execute()
 		closeBody(httpResp)
@@ -1053,9 +1144,10 @@ func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 
 // scopeExtentsFromRows extracts each scope row's inclusive [start, end] extent,
 // preferring the resolved start/end addresses and falling back to the network
-// address. Shared by the scope-delete and shared-network-delete guards so both
-// read a scope's extent the same way. An empty field means the extent could not
-// be resolved; the caller fails closed on that.
+// address. The shared-network-delete guard uses it for its member scopes, and
+// the scope-delete guard reads the one resolved row's extent with scopeRowExtent,
+// so both read a scope's extent the same way. An empty field means the extent
+// could not be resolved; the caller fails closed on that.
 func scopeExtentsFromRows(rows []sdsclient.DataInnerDhcpScopeData) []addrExtent {
 	extents := make([]addrExtent, 0, len(rows))
 	for i := range rows {
@@ -1150,11 +1242,11 @@ func ipv4AddrPlus(base netip.Addr, offset uint64) (netip.Addr, bool) {
 	return netip.AddrFrom4(out), true
 }
 
-// runDhcpScopeExtentQuery runs a scope/list query and returns the matched scopes'
-// dotted extents. It fails closed when the page fills to maxListLimit, since a
-// member scope beyond the page could sit inside a protected subnet and go
-// unchecked. toolName labels the log line on an API error.
-func runDhcpScopeExtentQuery(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, toolName, where string) ([]addrExtent, *mcp.CallToolResult) {
+// listDhcpScopes runs a scope/list query and returns its rows. It fails closed
+// when the page fills to maxListLimit, since a member scope beyond the page could
+// sit inside a protected subnet or outside the allowed subnets and go unchecked.
+// toolName labels the log line on an API error.
+func listDhcpScopes(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, toolName, where string) ([]sdsclient.DataInnerDhcpScopeData, *mcp.CallToolResult) {
 	authCtx := client.AuthContext(ctx)
 	resp, httpResp, apiErr := client.DhcpAPI.DhcpScopeList(authCtx).Where(where).Limit(maxListLimit).Execute()
 	closeBody(httpResp)
@@ -1166,36 +1258,128 @@ func runDhcpScopeExtentQuery(ctx context.Context, client *services.APIClientWrap
 		return nil, nil
 	}
 	if len(resp.Data) >= maxListLimit {
-		return nil, errorResult("cannot verify protected-subnet rules: matched %d or more scopes, more than can be enumerated in one page", len(resp.Data))
+		return nil, errorResult("cannot verify subnet rules: matched %d or more scopes, more than can be enumerated in one page", len(resp.Data))
 	}
-	return scopeExtentsFromRows(resp.Data), nil
+	return resp.Data, nil
 }
 
-// applyDhcpSharedNetworkDeleteExtentProtection refuses a shared-network delete
-// when any scope grouped under it encloses or overlaps a protected subnet.
-// Whether the appliance cascade-deletes member scopes when the shared network is
-// removed is NOT MEASURED here against a live appliance, so the member scopes are
-// resolved and checked before the destructive call, failing closed the same way
-// the scope-delete guard does. It is a no-op (returns nil) when no protected
-// subnets are configured or there is no client, so the caller can invoke it
-// unconditionally.
-func applyDhcpSharedNetworkDeleteExtentProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, name string) *mcp.CallToolResult {
-	if client == nil || g == nil || len(g.ProtectedSubnets) == 0 {
-		return nil
+// objectProbeLimit is how many rows the object lookup asks for: two are enough
+// to tell an ambiguous match from a unique one.
+const objectProbeLimit = 2
+
+// dhcpDeleteTarget is the identity a guarded scope, shared network or group
+// delete is sent with: the ids of the object the lookup resolved and of its
+// server. A scope's extent comes from the resolved row itself, and the members of
+// a shared network or group are looked up by the same id, so the guard and the
+// delete cannot disagree about which object is meant.
+type dhcpDeleteTarget struct {
+	id       int32
+	serverID int32
+}
+
+// dhcpObjectRow holds the identity fields of a scope, shared network or group row
+// as the appliance returned them; name is the net address for a scope.
+type dhcpObjectRow struct {
+	id, name, serverID, serverName *string
+}
+
+// ptrString returns the string p points to, or "" for nil.
+func ptrString(p *string) string {
+	if p == nil {
+		return ""
 	}
-	extents, errResult := lookupDhcpSharedNetworkScopeExtents(ctx, client, logger, server, name)
+	return *p
+}
+
+// positiveInt32 parses a decimal id the appliance returned as a string.
+func positiveInt32(p *string) (int32, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(ptrString(p)), 10, 32)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+// resolveDhcpObject turns the rows of a list lookup by name and server into the
+// one object a delete may target. It requires exactly one row whose name and
+// server equal the input exactly and whose ids parse: a lookup whose filter and
+// the delete's parameters could disagree (trimming, case) must not be trusted to
+// have found the object the delete would remove. kind names the object in the
+// refusal, which quotes only the caller's name and server.
+func resolveDhcpObject(kind, name, server string, rows []dhcpObjectRow) (dhcpDeleteTarget, *mcp.CallToolResult) {
+	if len(rows) != 1 {
+		return dhcpDeleteTarget{}, errorResult("cannot verify subnet rules: %s %q on server %q resolved %d objects, expected exactly one", kind, name, server, len(rows))
+	}
+	row := rows[0]
+	if ptrString(row.name) != name || ptrString(row.serverName) != server {
+		return dhcpDeleteTarget{}, errorResult("cannot verify subnet rules: the lookup for %s %q on server %q did not return an object with exactly that name and server", kind, name, server)
+	}
+	id, idOK := positiveInt32(row.id)
+	serverID, serverOK := positiveInt32(row.serverID)
+	if !idOK || !serverOK {
+		return dhcpDeleteTarget{}, errorResult("cannot verify subnet rules: %s %q on server %q resolved no usable id", kind, name, server)
+	}
+	return dhcpDeleteTarget{id: id, serverID: serverID}, nil
+}
+
+// resolveDhcpSharedNetwork looks the shared network up by server and name.
+func resolveDhcpSharedNetwork(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, name string) (dhcpDeleteTarget, *mcp.CallToolResult) {
+	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpSharedNetworkNameColumn, EscapeWhereValue(name), dhcpSharedNetworkServerColumn, EscapeWhereValue(server))
+	resp, httpResp, apiErr := client.DhcpAPI.DhcpSharednetworkList(client.AuthContext(ctx)).Where(where).Limit(objectProbeLimit).Execute()
+	closeBody(httpResp)
+	if apiErr != nil {
+		logger.Error("API error", "tool", "solidserver_dhcp_shared_network_delete", "error", apiErr)
+		return dhcpDeleteTarget{}, apiErrorResult(apiErr, httpResp)
+	}
+	var rows []dhcpObjectRow
+	if resp != nil {
+		for i := range resp.Data {
+			r := &resp.Data[i]
+			rows = append(rows, dhcpObjectRow{id: r.SharednetworkId, name: r.SharednetworkName, serverID: r.ServerId, serverName: r.ServerName})
+		}
+	}
+	return resolveDhcpObject("shared network", name, server, rows)
+}
+
+// applyDhcpSharedNetworkDeleteExtentProtection guards a shared-network delete
+// when any protected or allowed subnet is configured. It resolves the shared
+// network by server and name, then refuses the delete when any scope grouped
+// under it encloses or overlaps a protected subnet or reaches outside the
+// allowed subnets, and returns the target the delete must be sent with. With
+// allowed subnets configured it also refuses a shared network that resolves no
+// member scope, since an empty result cannot be shown to be inside them.
+// Whether the appliance cascade-deletes member scopes when the shared network is
+// removed is NOT MEASURED here against a live appliance, so the member scopes
+// are resolved and checked before the destructive call, failing closed the same
+// way the scope-delete guard does. With no subnet rule configured, or no client,
+// it returns nil and nil and the caller deletes by name, with no lookup.
+func applyDhcpSharedNetworkDeleteExtentProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, name string) (*dhcpDeleteTarget, *mcp.CallToolResult) {
+	if client == nil || !g.hasSubnetRules() {
+		return nil, nil
+	}
+	target, errResult := resolveDhcpSharedNetwork(ctx, client, logger, server, name)
 	if errResult != nil {
-		return errResult
+		return nil, errResult
+	}
+	extents, errResult := lookupDhcpSharedNetworkScopeExtents(ctx, client, logger, target.id, name)
+	if errResult != nil {
+		return nil, errResult
+	}
+	if len(extents) == 0 && len(g.AllowedSubnets) > 0 {
+		return nil, errorResult("cannot verify subnet rules: shared network %q has no member scope, so it cannot be shown to be inside the allowed subnets", name)
 	}
 	for _, e := range extents {
 		if !e.parseable() {
-			return errorResult("cannot verify protected-subnet rules: a scope under shared network %q resolved no usable address extent", name)
+			return nil, errorResult("cannot verify subnet rules: a scope under shared network %q resolved no usable address extent", name)
 		}
 		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
-			return errorResult("cannot delete shared network %q: a member scope is overlapping protected subnet %q", name, p)
+			return nil, errorResult("cannot delete shared network %q: a member scope is overlapping protected subnet %q", name, p)
+		}
+		if err := g.CheckAllowedRange(e.start, e.end); err != nil {
+			return nil, errorResult("cannot delete shared network %q: a member scope: %v", name, err)
 		}
 	}
-	return nil
+	return &target, nil
 }
 
 // parseable reports whether both ends of the extent parse as IP addresses. An
@@ -1212,43 +1396,92 @@ func (e addrExtent) parseable() bool {
 }
 
 // lookupDhcpSharedNetworkScopeExtents returns the inclusive [start, end] extents
-// of the scopes grouped under (server, name). A miss returns no extents and a nil
-// error: nothing to protect, and the delete itself reports the miss.
-func lookupDhcpSharedNetworkScopeExtents(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, name string) ([]addrExtent, *mcp.CallToolResult) {
-	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpScopeSharedNetworkColumn, EscapeWhereValue(name), dhcpScopeServerColumn, EscapeWhereValue(server))
-	return runDhcpScopeExtentQuery(ctx, client, logger, "solidserver_dhcp_shared_network_delete", where)
+// of the scopes grouped under the shared network with the given id. A miss
+// returns no extents and a nil error; the caller decides what that means. A row
+// that does not carry the id is refused: the filter was not honoured, so the
+// rows cannot be taken as the members.
+func lookupDhcpSharedNetworkScopeExtents(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, id int32, name string) ([]addrExtent, *mcp.CallToolResult) {
+	where := fmt.Sprintf("%s='%d'", dhcpScopeSharedNetworkIDColumn, id)
+	rows, errResult := listDhcpScopes(ctx, client, logger, "solidserver_dhcp_shared_network_delete", where)
+	if errResult != nil {
+		return nil, errResult
+	}
+	want := strconv.Itoa(int(id))
+	for i := range rows {
+		if ptrString(rows[i].SharednetworkId) != want {
+			return nil, errorResult("cannot verify subnet rules: a scope returned for shared network %q does not belong to it", name)
+		}
+	}
+	return scopeExtentsFromRows(rows), nil
 }
 
-// applyDhcpGroupDeleteStaticProtection refuses a group delete when any static
-// reservation gathered under it sits inside a protected subnet. Whether the
-// appliance cascade-deletes member reservations when the group is removed is NOT
-// MEASURED here against a live appliance, so the members are resolved and checked
-// before the destructive call. An address that will not parse fails closed rather
-// than falling through CheckProtectedSubnet's parse-and-skip. No-op when no
-// protected subnets are configured or there is no client.
-func applyDhcpGroupDeleteStaticProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, name string) *mcp.CallToolResult {
-	if client == nil || g == nil || len(g.ProtectedSubnets) == 0 {
-		return nil
+// resolveDhcpGroup looks the group up by server and name; see
+// resolveDhcpSharedNetwork.
+func resolveDhcpGroup(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, name string) (dhcpDeleteTarget, *mcp.CallToolResult) {
+	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpGroupNameColumn, EscapeWhereValue(name), dhcpGroupServerColumn, EscapeWhereValue(server))
+	resp, httpResp, apiErr := client.DhcpAPI.DhcpGroupList(client.AuthContext(ctx)).Where(where).Limit(objectProbeLimit).Execute()
+	closeBody(httpResp)
+	if apiErr != nil {
+		logger.Error("API error", "tool", "solidserver_dhcp_group_delete", "error", apiErr)
+		return dhcpDeleteTarget{}, apiErrorResult(apiErr, httpResp)
 	}
-	addrs, errResult := lookupDhcpGroupStaticAddrs(ctx, client, logger, server, name)
+	var rows []dhcpObjectRow
+	if resp != nil {
+		for i := range resp.Data {
+			r := &resp.Data[i]
+			rows = append(rows, dhcpObjectRow{id: r.GroupId, name: r.GroupName, serverID: r.ServerId, serverName: r.ServerName})
+		}
+	}
+	return resolveDhcpObject("group", name, server, rows)
+}
+
+// applyDhcpGroupDeleteStaticProtection guards a group delete when any protected
+// or allowed subnet is configured. It resolves the group by server and name,
+// then refuses the delete when any static reservation gathered under it sits
+// inside a protected subnet or outside the allowed subnets, and returns the
+// target the delete must be sent with. With allowed subnets configured it also
+// refuses a group that resolves no member reservation, since an empty result
+// cannot be shown to be inside them. Whether the appliance cascade-deletes member
+// reservations when the group is removed is NOT MEASURED here against a live
+// appliance, so the members are resolved and checked before the destructive
+// call. An address that will not parse fails closed rather than falling through
+// CheckProtectedSubnet's parse-and-skip. With no subnet rule configured, or no
+// client, it returns nil and nil and the caller deletes by name, with no lookup.
+func applyDhcpGroupDeleteStaticProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, server, name string) (*dhcpDeleteTarget, *mcp.CallToolResult) {
+	if client == nil || !g.hasSubnetRules() {
+		return nil, nil
+	}
+	target, errResult := resolveDhcpGroup(ctx, client, logger, server, name)
 	if errResult != nil {
-		return errResult
+		return nil, errResult
+	}
+	addrs, errResult := lookupDhcpGroupStaticAddrs(ctx, client, logger, target.id, name)
+	if errResult != nil {
+		return nil, errResult
+	}
+	if len(addrs) == 0 && len(g.AllowedSubnets) > 0 {
+		return nil, errorResult("cannot verify subnet rules: group %q has no member reservation, so it cannot be shown to be inside the allowed subnets", name)
 	}
 	for _, a := range addrs {
 		if _, err := netip.ParseAddr(strings.TrimSpace(a)); err != nil {
-			return errorResult("cannot verify protected-subnet rules: a reservation under group %q resolved no usable address", name)
+			return nil, errorResult("cannot verify subnet rules: a reservation under group %q resolved no usable address", name)
 		}
 		if err := g.CheckProtectedSubnet(a); err != nil {
-			return errorResult("cannot delete group %q: %v", name, err)
+			return nil, errorResult("cannot delete group %q: %v", name, err)
+		}
+		if err := g.CheckAllowedAddress(a); err != nil {
+			return nil, errorResult("cannot delete group %q: a member reservation: %v", name, err)
 		}
 	}
-	return nil
+	return &target, nil
 }
 
 // lookupDhcpGroupStaticAddrs returns the reservation addresses gathered under
-// (server, name). A miss returns no addresses and a nil error.
-func lookupDhcpGroupStaticAddrs(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, server, name string) ([]string, *mcp.CallToolResult) {
-	where := fmt.Sprintf("%s='%s' AND %s='%s'", dhcpStaticGroupColumn, EscapeWhereValue(name), dhcpStaticServerColumn, EscapeWhereValue(server))
+// the group with the given id. A miss returns no addresses and a nil error; the
+// caller decides what that means. A row that does not carry the id is refused:
+// the filter was not honoured, so the rows cannot be taken as the members.
+func lookupDhcpGroupStaticAddrs(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, id int32, name string) ([]string, *mcp.CallToolResult) {
+	where := fmt.Sprintf("%s='%d'", dhcpStaticGroupIDColumn, id)
 	authCtx := client.AuthContext(ctx)
 	resp, httpResp, apiErr := client.DhcpAPI.DhcpStaticList(authCtx).Where(where).Limit(maxListLimit).Execute()
 	closeBody(httpResp)
@@ -1260,20 +1493,20 @@ func lookupDhcpGroupStaticAddrs(ctx context.Context, client *services.APIClientW
 		return nil, nil
 	}
 	// Fail closed on a full page: a reservation beyond it could sit inside a
-	// protected subnet and would go unchecked.
+	// protected subnet or outside the allowed subnets and would go unchecked.
 	if len(resp.Data) >= maxListLimit {
-		return nil, errorResult("cannot verify protected-subnet rules: group %q has %d or more reservations, more than can be enumerated in one page", name, len(resp.Data))
+		return nil, errorResult("cannot verify subnet rules: group %q has %d or more reservations, more than can be enumerated in one page", name, len(resp.Data))
 	}
+	want := strconv.Itoa(int(id))
 	addrs := make([]string, 0, len(resp.Data))
 	for i := range resp.Data {
+		if ptrString(resp.Data[i].GroupId) != want {
+			return nil, errorResult("cannot verify subnet rules: a reservation returned for group %q does not belong to it", name)
+		}
 		// static_addr is dotted-decimal; static_address_addr is hexadecimal in
 		// this API, so only the dotted field is usable. A reservation with no
 		// dotted address resolves to "" and the caller fails closed on it.
-		addr := ""
-		if resp.Data[i].StaticAddr != nil {
-			addr = *resp.Data[i].StaticAddr
-		}
-		addrs = append(addrs, addr)
+		addrs = append(addrs, ptrString(resp.Data[i].StaticAddr))
 	}
 	return addrs, nil
 }

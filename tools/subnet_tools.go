@@ -67,9 +67,9 @@ type SubnetDeleteInput struct {
 type SubnetUpdateInput struct {
 	SubnetID  int32  `json:"subnet_id" jsonschema:"Numeric subnet (network) ID from solidserver_subnet_list or solidserver_subnet_info."`
 	Name      string `json:"name,omitempty" jsonschema:"New name for the subnet. Omit to leave unchanged."`
-	Prefix    string `json:"prefix,omitempty" jsonschema:"New prefix length to resize the subnet to (e.g. '25'). Omit to leave the size unchanged. Growing a subnet can be rejected if the larger range would overlap a protected subnet or an existing neighbour."`
+	Prefix    string `json:"prefix,omitempty" jsonschema:"New prefix length to resize the subnet to (e.g. '25'). Omit to leave the size unchanged. Growing a subnet can be rejected if the larger range would overlap a protected subnet, leave the allowed subnets, or overlap an existing neighbour."`
 	ClassName string `json:"class_name,omitempty" jsonschema:"New class to apply, as 'directory/name.class' (reclassify). Omit to leave unchanged."`
-	Space     string `json:"space,omitempty" jsonschema:"IPAM space name, used only for the protected-space guardrail."`
+	Space     string `json:"space,omitempty" jsonschema:"IPAM space name, used only for the protected-space and allowed-space guardrails."`
 }
 
 // Subnet Output Structs
@@ -157,7 +157,8 @@ func registerSubnetTools(r *policy.Registrar, client *services.APIClientWrapper,
 			"prefix, or reclassifies it, without the delete-and-recreate that would change its identity " +
 			"and lose the addresses tracked inside it. Set only the fields you want to change; omitted " +
 			"fields are left as they are. A resize that grows the subnet can be rejected if the larger " +
-			"range would overlap a protected subnet or an existing neighbour. Changes appliance state. " +
+			"range would overlap a protected subnet, leave the allowed subnets, or overlap an existing neighbour. " +
+			"Changes appliance state. " +
 			"Returns the updated subnet as JSON.",
 	}, subnetUpdateHandler(client, logger, g))
 
@@ -366,9 +367,18 @@ func checkSubnetCreateGuardrails(g *Guardrails, in *SubnetCreateInput) error {
 		return err
 	}
 	if in.Address != "" && in.Prefix != "" {
-		return g.CheckProtectedSubnetCIDR(in.Address, in.Prefix)
+		if err := g.CheckProtectedSubnetCIDR(in.Address, in.Prefix); err != nil {
+			return err
+		}
+	} else if err := g.CheckProtectedSubnet(in.Address); err != nil {
+		return err
 	}
-	return g.CheckProtectedSubnet(in.Address)
+	if err := g.CheckAllowedSpace(in.Space); err != nil {
+		return err
+	}
+	// A missing or invalid prefix is refused here when an allowed-subnet list is
+	// set: the subnet's size cannot be checked without it.
+	return g.CheckAllowedCIDR(in.Address, in.Prefix)
 }
 
 func validateSubnetCreateInput(in *SubnetCreateInput) error {
@@ -383,6 +393,10 @@ func validateSubnetCreateInput(in *SubnetCreateInput) error {
 
 func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetCreateInput) (*mcp.CallToolResult, any, error) {
+		in.Space = strings.TrimSpace(in.Space)
+		in.Address = strings.TrimSpace(in.Address)
+		in.Prefix = strings.TrimSpace(in.Prefix)
+
 		if err := checkSubnetCreateGuardrails(g, &in); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -420,10 +434,22 @@ func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 
 func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetDeleteInput) (*mcp.CallToolResult, any, error) {
+		// Trim once: the guards, the extent lookup and the delete request must
+		// all use the same identifiers, or a padded name would pass a trimmed
+		// check while the lookup matched nothing.
+		in.Space = strings.TrimSpace(in.Space)
+		in.Address = strings.TrimSpace(in.Address)
+
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.Address); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedSpace(in.Space); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(in.Address); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -506,8 +532,8 @@ func buildIpamNetworkEditInput(in *SubnetUpdateInput) sdsclient.IpamNetworkEditI
 
 // lookupSubnetExtentByID resolves a subnet (network) ID to its first and last
 // address and its space. The update tool receives only the numeric id, so this
-// is how a protected-subnet or protected-space rule is evaluated against the
-// real object before the edit runs.
+// is how the protected and allowed subnet and space rules are evaluated against
+// the real object before the edit runs.
 func lookupSubnetExtentByID(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, networkID int32) (start, end, space string, errResult *mcp.CallToolResult) {
 	authCtx := client.AuthContext(ctx)
 	resp, httpResp, apiErr := client.IpamAPI.IpamNetworkInfo(authCtx).NetworkId(networkID).Execute()
@@ -533,59 +559,95 @@ func lookupSubnetExtentByID(ctx context.Context, client *services.APIClientWrapp
 }
 
 // applySubnetUpdateProtections resolves the target subnet and refuses the edit
-// if it touches a protected object. It checks the pre-edit extent (so a subnet
-// that is or encloses a protected subnet cannot be modified) and, when the edit
-// resizes, the post-edit CIDR (so a grow cannot newly swallow an adjacent
-// protected subnet). It fails closed when a configured protection cannot be
-// verified because the lookup returned no extent or space.
+// if it touches a protected object or leaves the allowed lists. It checks the
+// pre-edit extent (so a subnet that is or encloses a protected subnet cannot be
+// modified, and one outside the allowed subnets is not touched) and, when the
+// edit resizes, the post-edit CIDR (so a grow cannot newly swallow an adjacent
+// protected subnet or grow past the allowed subnets). It fails closed when a
+// configured rule cannot be verified because the lookup returned no extent or
+// space. The extent, resize and allow-list refusals quote only the caller's
+// subnet_id and prefix and the configured protected entry, never the extent,
+// CIDR or space the appliance returned.
 func applySubnetUpdateProtections(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, in *SubnetUpdateInput) *mcp.CallToolResult {
 	start, end, space, errResult := lookupSubnetExtentByID(ctx, client, logger, in.SubnetID)
 	if errResult != nil {
 		return errResult
 	}
-	if len(g.ProtectedSubnets) > 0 && (start == "" || end == "") {
-		return errorResult("cannot verify protected-subnet rules: subnet_id %d resolved no address extent", in.SubnetID)
+	if g.hasSubnetRules() && (start == "" || end == "") {
+		return errorResult("cannot verify subnet rules: subnet_id %d resolved no address extent", in.SubnetID)
 	}
 	if p, ok := g.overlappingProtectedSubnet(start, end); ok {
 		return errorResult("cannot modify subnet_id %d overlapping protected subnet %q", in.SubnetID, p)
 	}
-	if prefix := strings.TrimSpace(in.Prefix); prefix != "" && start != "" {
-		// Build the resized CIDR through canonicalCIDR so a non-canonical ("08")
-		// or family-invalid ("/128" on IPv4) prefix cannot make CheckProtectedSubnet
-		// parse-fail and fall open. Validation already accepted the prefix as an
-		// integer, so an unresolvable one here fails closed.
-		cidr, ok := canonicalCIDR(start, prefix)
-		if !ok {
-			return errorResult("cannot verify resize: prefix %q is not valid for subnet_id %d", prefix, in.SubnetID)
-		}
-		if err := g.CheckProtectedSubnet(cidr); err != nil {
-			return errorResult("%v", err)
-		}
+	if err := g.CheckAllowedRange(start, end); err != nil {
+		return errorResult("subnet_id %d: %v", in.SubnetID, err)
 	}
-	if len(g.ProtectedSpaces) > 0 && space == "" {
-		return errorResult("cannot verify protected-space rules: subnet_id %d resolved no space", in.SubnetID)
+	if res := checkSubnetResize(g, in, start); res != nil {
+		return res
+	}
+	if g.hasSpaceRules() && space == "" {
+		return errorResult("cannot verify space rules: subnet_id %d resolved no space", in.SubnetID)
 	}
 	if err := g.CheckProtectedSpace(space); err != nil {
 		return errorResult("%v", err)
+	}
+	if err := g.CheckAllowedSpace(space); err != nil {
+		return errorResult("subnet_id %d: %v", in.SubnetID, err)
+	}
+	return nil
+}
+
+// checkSubnetResize checks the CIDR a resize would produce, built from the
+// resolved start and the caller's prefix, against the protected and allowed
+// subnets. It returns nil when the edit does not resize. The refusals name only
+// the caller's subnet_id and prefix and the configured protected entry: the
+// start comes from the appliance and the CIDR built from it is never quoted.
+func checkSubnetResize(g *Guardrails, in *SubnetUpdateInput, start string) *mcp.CallToolResult {
+	prefix := strings.TrimSpace(in.Prefix)
+	if prefix == "" || start == "" {
+		return nil
+	}
+	// Build the resized CIDR through canonicalCIDR so a non-canonical ("08")
+	// or family-invalid ("/128" on IPv4) prefix cannot make the protected check
+	// parse-fail and fall open. Validation already accepted the prefix as an
+	// integer, so an unresolvable one here fails closed.
+	cidr, ok := canonicalCIDR(start, prefix)
+	if !ok {
+		return errorResult("cannot verify resize: prefix %q is not valid for subnet_id %d", prefix, in.SubnetID)
+	}
+	if p, ok := g.overlappingProtectedPrefix(cidr); ok {
+		return errorResult("cannot resize subnet_id %d to prefix %q overlapping protected subnet %q", in.SubnetID, prefix, p)
+	}
+	if err := g.CheckAllowedCIDR(start, prefix); err != nil {
+		return errorResult("cannot resize subnet_id %d to prefix %q: %v", in.SubnetID, prefix, err)
 	}
 	return nil
 }
 
 func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetUpdateInput) (*mcp.CallToolResult, any, error) {
+		in.Space = strings.TrimSpace(in.Space)
+
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
+		}
+		// The input space is optional and only feeds the guards; the resolved
+		// space is checked again after the lookup below.
+		if in.Space != "" {
+			if err := g.CheckAllowedSpace(in.Space); err != nil {
+				return errorResult("%v", err), nil, nil
+			}
 		}
 		if err := validateSubnetUpdateInput(&in); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
 
-		// The tool receives only the numeric subnet_id, so protected-subnet and
-		// protected-space rules cannot be evaluated from the input alone. When a
-		// relevant protection is configured, resolve the subnet's real extent and
-		// space and re-check, so an edit cannot slip past a guardrail a create or
+		// The tool receives only the numeric subnet_id, so subnet and space rules
+		// (protected or allowed) cannot be evaluated from the input alone. When a
+		// relevant rule is configured, resolve the subnet's real extent and space
+		// and re-check, so an edit cannot slip past a guardrail a create or
 		// delete would hit.
-		if guardrailsNeedAddressLookup(g) {
+		if g.needsAddressLookup() {
 			if res := applySubnetUpdateProtections(ctx, client, logger, g, &in); res != nil {
 				return res, nil, nil
 			}
@@ -621,7 +683,9 @@ func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 // start address and encloses a protected subnet must be considered too. All
 // matches are returned; the caller refuses if any overlaps a protected subnet
 // (fail-closed over-refusal is safe here). A miss returns no extents and a nil
-// error: nothing to protect and the delete itself reports the miss.
+// error; the caller decides what that means: with only protected subnets there
+// is nothing to protect and the delete itself reports the miss, and with
+// allowed subnets the delete is refused.
 func lookupSubnetExtents(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, space, address string) ([]addrExtent, *mcp.CallToolResult) {
 	startAddr, err := netip.ParseAddr(strings.TrimSpace(address))
 	if err != nil {
@@ -658,26 +722,35 @@ func lookupSubnetExtents(ctx context.Context, client *services.APIClientWrapper,
 }
 
 // applySubnetDeleteExtentProtection refuses a subnet delete when any network at
-// the target address encloses or overlaps a protected subnet, closing the gap
-// left by the bare-address check in the caller. It is a no-op (returns nil) when
-// no protected subnets are configured or there is no client to resolve with, so
-// the caller can invoke it unconditionally.
+// the target address encloses or overlaps a protected subnet or reaches outside
+// the allowed subnets, closing the gap left by the bare-address checks in the
+// caller. It is a no-op (returns nil) when no protected or allowed subnets are
+// configured or there is no client to resolve with, so the caller can invoke it
+// unconditionally. With allowed subnets configured, a lookup that finds no
+// network is refused too: the extent cannot be verified, and the delete would
+// otherwise rest on the textual address alone.
 func applySubnetDeleteExtentProtection(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, space, address string) *mcp.CallToolResult {
-	if client == nil || g == nil || len(g.ProtectedSubnets) == 0 {
+	if client == nil || !g.hasSubnetRules() {
 		return nil
 	}
 	extents, errResult := lookupSubnetExtents(ctx, client, logger, space, address)
 	if errResult != nil {
 		return errResult
 	}
+	if len(extents) == 0 && len(g.AllowedSubnets) > 0 {
+		return errorResult("cannot verify subnet rules: no subnet found at %q in space %q", address, space)
+	}
 	for _, e := range extents {
 		// A resolved network with no usable extent cannot be checked; fail closed
 		// rather than let an unverifiable delete through (matching subnet_update).
 		if e.start == "" || e.end == "" {
-			return errorResult("cannot verify protected-subnet rules: a subnet at %q resolved no address extent", address)
+			return errorResult("cannot verify subnet rules: a subnet at %q resolved no address extent", address)
 		}
 		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
 			return errorResult("cannot delete subnet at %q overlapping protected subnet %q", address, p)
+		}
+		if err := g.CheckAllowedRange(e.start, e.end); err != nil {
+			return errorResult("cannot delete subnet at %q: %v", address, err)
 		}
 	}
 	return nil
@@ -685,7 +758,12 @@ func applySubnetDeleteExtentProtection(ctx context.Context, client *services.API
 
 func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceCreateInput) (*mcp.CallToolResult, any, error) {
+		in.Name = strings.TrimSpace(in.Name)
+
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedSpace(in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -723,7 +801,12 @@ func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 
 func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Name = strings.TrimSpace(in.Name)
+
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedSpace(in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 

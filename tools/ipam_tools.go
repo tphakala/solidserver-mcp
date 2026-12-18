@@ -72,7 +72,7 @@ type IPUpdateInput struct {
 	AddressID int32  `json:"address_id" jsonschema:"Numeric address ID from solidserver_ip_list."`
 	Name      string `json:"name,omitempty" jsonschema:"New hostname to record against the address. Omit to leave unchanged."`
 	Mac       string `json:"mac,omitempty" jsonschema:"New MAC address to associate with the address. Omit to leave unchanged."`
-	Space     string `json:"space,omitempty" jsonschema:"IPAM space name (used for the protected-space guardrail)."`
+	Space     string `json:"space,omitempty" jsonschema:"IPAM space name (used for the protected-space and allowed-space guardrails)."`
 }
 
 // IPAM Output Structs
@@ -103,7 +103,7 @@ func registerIPAMTools(r *policy.Registrar, client *services.APIClientWrapper, l
 			"solidserver_ip_find_free when you only want to see what is available, since that " +
 			"reserves nothing. With hostaddr omitted, if the appliance refuses the add with a 4xx status " +
 			"other than 408 or 429 and the first free address has since changed, the add is retried with " +
-			"the new address, which is checked against the protected subnets like the first, at most " +
+			"the new address, which is checked against the protected and allowed subnets like the first, at most " +
 			"three adds in all. Do not " +
 			"assume a prior find_free result is still free. Changes appliance state " +
 			"and is released only by solidserver_ip_delete. Returns the allocated address as JSON.",
@@ -165,7 +165,21 @@ func checkIPCreateGuardrails(g *Guardrails, space, subnet, hostaddr string) erro
 			return err
 		}
 	}
-	return g.CheckProtectedSubnet(subnet)
+	if err := g.CheckProtectedSubnet(subnet); err != nil {
+		return err
+	}
+	if err := g.CheckAllowedSpace(space); err != nil {
+		return err
+	}
+	// subnet is not checked against the allowed subnets: it is the terminal
+	// subnet's start address and is not sent with an explicit-address add (see
+	// buildIPAddressAddInput), so an allow list narrower than that subnet would
+	// refuse every valid create. The created address is what must be inside the
+	// list; in free-address mode allocateFreeIP checks each candidate.
+	if hostaddr != "" {
+		return g.CheckAllowedAddress(hostaddr)
+	}
+	return nil
 }
 
 // buildIPAddressAddInput builds the add request for the explicit-address path.
@@ -362,7 +376,8 @@ func ipCreated(resp *sdsclient.IpamAddressAddSuccess) (*mcp.CallToolResult, any,
 // and retries only if that is a different address, up to maxFreeIPAttempts adds:
 // the refused one is then taken, most likely by a concurrent caller. A failed
 // re-lookup or an unchanged address returns the original add error. Every
-// candidate passes the protected-subnet guard right before its add.
+// candidate passes the protected-subnet and allowed-subnet guards right before
+// its add.
 func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, in *IPCreateInput, input *sdsclient.IpamAddressAddInput) (*mcp.CallToolResult, any, error) {
 	candidate, err := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
 	if err != nil {
@@ -375,6 +390,9 @@ func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logg
 		ip := candidate.String()
 		if err := g.CheckProtectedSubnet(ip); err != nil {
 			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(ip); err != nil {
+			return errorResult("cannot use the next free address: %v", err), nil, nil
 		}
 		input.AddressHostaddr = &ip
 		resp, httpResp, addErr := addIPAddress(ctx, client, logger, input, attempt)
@@ -399,6 +417,12 @@ func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logg
 
 func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPCreateInput) (*mcp.CallToolResult, any, error) {
+		// Trim the identifiers once so the guards, the free-address lookup and the
+		// add request all see the same string.
+		in.Space = strings.TrimSpace(in.Space)
+		in.Subnet = strings.TrimSpace(in.Subnet)
+		in.Hostaddr = strings.TrimSpace(in.Hostaddr)
+
 		if err := checkIPCreateGuardrails(g, in.Space, in.Subnet, in.Hostaddr); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -422,10 +446,19 @@ func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 
 func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Space = strings.TrimSpace(in.Space)
+		in.IPAddress = strings.TrimSpace(in.IPAddress)
+
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.IPAddress); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedSpace(in.Space); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedAddress(in.IPAddress); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -457,12 +490,6 @@ func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		}
 		return applianceFence.Result(IPDeleteOut{Data: data})
 	}
-}
-
-// guardrailsNeedAddressLookup reports whether any configured protection needs
-// the address's real subnet or space, which the ip_update input does not carry.
-func guardrailsNeedAddressLookup(g *Guardrails) bool {
-	return g != nil && (len(g.ProtectedSubnets) > 0 || len(g.ProtectedSpaces) > 0)
 }
 
 // lookupAddressLocation resolves an address ID to its hostaddr and space so the
@@ -506,28 +533,37 @@ func validateIPUpdateInput(in *IPUpdateInput) error {
 	return nil
 }
 
-// applyIPUpdateProtections enforces the subnet and space guardrails against the
-// address's real location, which the ip_update input does not carry. It returns
-// a ready-to-return error result on refusal or lookup failure, or nil to allow
-// the edit. It fails CLOSED: a lookup that resolves no usable hostaddr (or no
-// space, when space protections are configured) is refused rather than checked
-// against an empty string, which the guardrails treat as "no match".
+// applyIPUpdateProtections enforces the subnet and space guardrails, protected
+// and allowed, against the address's real location, which the ip_update input
+// does not carry. It returns a ready-to-return error result on refusal or lookup
+// failure, or nil to allow the edit. It fails CLOSED: a lookup that resolves no
+// usable hostaddr (or no space, when space rules are configured) is refused
+// rather than checked against an empty string, which the protected checks treat
+// as "no match". An allow-list refusal for a resolved value names only the
+// caller's address_id, never the hostaddr or space the appliance returned; the
+// protected checks quote the value they matched.
 func applyIPUpdateProtections(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, addressID int32) *mcp.CallToolResult {
 	hostaddr, space, errResult := lookupAddressLocation(ctx, client, logger, addressID)
 	if errResult != nil {
 		return errResult
 	}
-	if len(g.ProtectedSubnets) > 0 && hostaddr == "" {
-		return errorResult("cannot verify protected-subnet rules: address_id %d resolved no hostaddr", addressID)
+	if g.hasSubnetRules() && hostaddr == "" {
+		return errorResult("cannot verify subnet rules: address_id %d resolved no hostaddr", addressID)
 	}
 	if err := g.CheckProtectedSubnet(hostaddr); err != nil {
 		return errorResult("%v", err)
 	}
-	if len(g.ProtectedSpaces) > 0 && space == "" {
-		return errorResult("cannot verify protected-space rules: address_id %d resolved no space", addressID)
+	if err := g.CheckAllowedAddress(hostaddr); err != nil {
+		return errorResult("address_id %d: %v", addressID, err)
+	}
+	if g.hasSpaceRules() && space == "" {
+		return errorResult("cannot verify space rules: address_id %d resolved no space", addressID)
 	}
 	if err := g.CheckProtectedSpace(space); err != nil {
 		return errorResult("%v", err)
+	}
+	if err := g.CheckAllowedSpace(space); err != nil {
+		return errorResult("address_id %d: %v", addressID, err)
 	}
 	return nil
 }
@@ -535,7 +571,8 @@ func applyIPUpdateProtections(ctx context.Context, client *services.APIClientWra
 // buildIPAddressEditInput builds the edit payload. Space is deliberately NOT
 // forwarded to the appliance: the tool updates name/MAC metadata only, and
 // sending space_name on an edit could reassign the address to a different space.
-// The space input is used solely for the protected-space guardrail.
+// The space input is used solely for the protected-space and allowed-space
+// guardrails.
 func buildIPAddressEditInput(in *IPUpdateInput) sdsclient.IpamAddressEditInput {
 	input := sdsclient.IpamAddressEditInput{AddressId: &in.AddressID}
 	if in.Name != "" {
@@ -549,18 +586,27 @@ func buildIPAddressEditInput(in *IPUpdateInput) sdsclient.IpamAddressEditInput {
 
 func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPUpdateInput) (*mcp.CallToolResult, any, error) {
+		in.Space = strings.TrimSpace(in.Space)
+
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
+		}
+		// The input space is optional and is not sent to the appliance, so an
+		// empty one is not refused here; the resolved space is checked below.
+		if in.Space != "" {
+			if err := g.CheckAllowedSpace(in.Space); err != nil {
+				return errorResult("%v", err), nil, nil
+			}
 		}
 		if err := validateIPUpdateInput(&in); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
 
-		// The tool takes only the numeric address_id, so a protected-subnet or
-		// protected-space rule cannot be checked against the input alone. When
-		// either protection is configured, resolve the address and re-check so an
-		// edit cannot slip past a guardrail a create or delete would hit.
-		if guardrailsNeedAddressLookup(g) {
+		// The tool takes only the numeric address_id, so a subnet or space rule
+		// (protected or allowed) cannot be checked against the input alone. When
+		// either kind is configured, resolve the address and re-check so an edit
+		// cannot slip past a guardrail a create or delete would hit.
+		if g.needsAddressLookup() {
 			if res := applyIPUpdateProtections(ctx, client, logger, g, in.AddressID); res != nil {
 				return res, nil, nil
 			}

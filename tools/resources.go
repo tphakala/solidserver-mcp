@@ -116,8 +116,9 @@ func templateResource(r *mcp.ResourceTemplate, tool string, h mcp.ResourceHandle
 }
 
 // resourceEntries lists the static list resources and the URI-template
-// resources. Resources reuse read tool handlers, so the protected-object
-// guardrails never apply to them and they take no *Guardrails. Which of them a
+// resources. Resources reuse read tool handlers, so the protected-object and
+// allow-list guardrails, which apply to writes only, never apply to them and
+// they take no *Guardrails. Which of them a
 // server offers follows tool exposure: the catalog keeps an entry only when its
 // tool is exposed under the access policy.
 func resourceEntries(client *services.APIClientWrapper, logger *slog.Logger) []resourceEntry {

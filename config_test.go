@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,9 @@ func TestLoadConfig_Valid(t *testing.T) {
 	t.Setenv(envProtectedSpaces, "prod-space, corp-space")
 	t.Setenv(envProtectedZones, "corp.internal, prod.example.com")
 	t.Setenv(envProtectedSubnets, "10.0.0.0/8, 192.168.1.0/24")
+	t.Setenv(envAllowedSpaces, "dev, Lab")
+	t.Setenv(envAllowedZones, "Lab.Example.com., other.test")
+	t.Setenv(envAllowedSubnets, "10.1.0.0/24, 2001:db8::/32")
 	t.Setenv(envHTTPTimeout, "45s")
 	t.Setenv(envMaxRetries, "5")
 	t.Setenv(envRateLimit, "25.5")
@@ -43,7 +47,22 @@ func TestLoadConfig_Valid(t *testing.T) {
 
 	assertBasicConfig(t, &cfg)
 	assertProtectedConfig(t, &cfg)
+	assertAllowedConfig(t, &cfg)
 	assertResilienceConfig(t, &cfg)
+}
+
+func assertAllowedConfig(t *testing.T, cfg *Config) {
+	t.Helper()
+	if !slices.Equal(cfg.AllowedSpaces, []string{"dev", "Lab"}) {
+		t.Errorf("expected AllowedSpaces [dev Lab] (trimmed, case kept), got %v", cfg.AllowedSpaces)
+	}
+	if !slices.Equal(cfg.AllowedZones, []string{"lab.example.com", "other.test"}) {
+		t.Errorf("expected AllowedZones [lab.example.com other.test] (lower-cased, no trailing dot), got %v", cfg.AllowedZones)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	if !slices.Equal(cfg.AllowedSubnets, want) {
+		t.Errorf("expected AllowedSubnets %v, got %v", want, cfg.AllowedSubnets)
+	}
 }
 
 func assertBasicConfig(t *testing.T, cfg *Config) {
@@ -116,6 +135,9 @@ func assertDefaultPolicy(t *testing.T, cfg *Config) {
 	if cfg.Toolsets != nil || cfg.DisabledTools != nil {
 		t.Errorf("expected nil Toolsets and DisabledTools, got %v and %v", cfg.Toolsets, cfg.DisabledTools)
 	}
+	if len(cfg.AllowedSpaces) != 0 || len(cfg.AllowedZones) != 0 || len(cfg.AllowedSubnets) != 0 {
+		t.Errorf("expected no allow lists, got %v, %v and %v", cfg.AllowedSpaces, cfg.AllowedZones, cfg.AllowedSubnets)
+	}
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
@@ -135,6 +157,9 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	t.Setenv(envProtectedSpaces, "")
 	t.Setenv(envProtectedZones, "")
 	t.Setenv(envProtectedSubnets, "")
+	t.Setenv(envAllowedSpaces, "")
+	t.Setenv(envAllowedZones, "")
+	t.Setenv(envAllowedSubnets, "")
 	t.Setenv(envHTTPTimeout, "")
 	t.Setenv(envMaxRetries, "")
 	t.Setenv(envRateLimit, "")
@@ -267,6 +292,15 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 		{"unknown access level", envAccess, "admin", `invalid SOLIDSERVER_ACCESS "admin": expected read, write or full`},
 		{"empty toolset entry", envToolsets, "dns,,dhcp", `invalid SOLIDSERVER_TOOLSETS "dns,,dhcp": empty entry`},
 		{"trailing comma in disabled tools", envDisabledTools, "solidserver_ip_delete,", `invalid SOLIDSERVER_DISABLED_TOOLS "solidserver_ip_delete,": empty entry`},
+		{"allowed subnets prefix out of range", envAllowedSubnets, "10.0.0.0/33", `invalid SOLIDSERVER_ALLOWED_SUBNETS entry "10.0.0.0/33": netip.ParsePrefix("10.0.0.0/33"): prefix length out of range`},
+		{"allowed subnets host bits", envAllowedSubnets, "10.0.0.1/24", `invalid SOLIDSERVER_ALLOWED_SUBNETS entry "10.0.0.1/24": host bits are set, did you mean "10.0.0.0/24"`},
+		{"allowed subnets bare address", envAllowedSubnets, "10.0.0.1", `invalid SOLIDSERVER_ALLOWED_SUBNETS entry "10.0.0.1": netip.ParsePrefix("10.0.0.1"): no '/'`},
+		{"allowed subnets leading empty entry", envAllowedSubnets, ",10.0.0.0/8", `invalid SOLIDSERVER_ALLOWED_SUBNETS ",10.0.0.0/8": empty entry`},
+		{"allowed subnets one bad entry among good ones", envAllowedSubnets, "10.0.0.0/8,nope", `invalid SOLIDSERVER_ALLOWED_SUBNETS entry "nope": netip.ParsePrefix("nope"): no '/'`},
+		{"allowed subnets mapped IPv6", envAllowedSubnets, "::ffff:10.0.0.0/104", `invalid SOLIDSERVER_ALLOWED_SUBNETS entry "::ffff:10.0.0.0/104": IPv4-mapped IPv6 prefixes are not supported, write the IPv4 prefix`},
+		{"allowed zones invalid name", envAllowedZones, "bad..zone", `invalid SOLIDSERVER_ALLOWED_ZONES entry "bad..zone": zone "bad..zone" contains empty label`},
+		{"allowed zones trailing comma", envAllowedZones, "lab.example.com,", `invalid SOLIDSERVER_ALLOWED_ZONES "lab.example.com,": empty entry`},
+		{"allowed spaces empty entry", envAllowedSpaces, "dev,,lab", `invalid SOLIDSERVER_ALLOWED_SPACES "dev,,lab": empty entry`},
 		{"non-boolean log redact", envLogRedactPII, "notabool", `invalid SOLIDSERVER_LOG_REDACT_PII "notabool": expected a boolean`},
 		{"invalid http timeout", envHTTPTimeout, "invalid", `invalid SOLIDSERVER_HTTP_TIMEOUT "invalid": expected a positive duration (e.g. 30s, 1m)`},
 		{"zero http timeout", envHTTPTimeout, "0s", `invalid SOLIDSERVER_HTTP_TIMEOUT "0s": expected a positive duration (e.g. 30s, 1m)`},
@@ -287,6 +321,7 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 			for _, optional := range []string{
 				envTransport, envLogLevel, envHTTPHost, envSSLVerify, envHTTPPort,
 				envReadOnly, envAccess, envToolsets, envDisabledTools, envProtectedSpaces, envProtectedZones, envProtectedSubnets,
+				envAllowedSpaces, envAllowedZones, envAllowedSubnets,
 				envHTTPTimeout, envMaxRetries, envRateLimit, envLogRedactPII,
 				envTokenIDFile, envTokenSecretFile,
 			} {

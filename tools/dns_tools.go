@@ -36,7 +36,7 @@ type DNSRecordUpdateInput struct {
 	RrID   int32  `json:"rr_id" jsonschema:"Numeric resource-record ID from solidserver_dns_record_list."`
 	Value  string `json:"value,omitempty" jsonschema:"New record value or target (e.g. an IP for an A record). Omit to leave the value unchanged."`
 	TTL    int32  `json:"ttl,omitempty" jsonschema:"New time-to-live in seconds. Omit (or 0) to leave the TTL unchanged."`
-	Zone   string `json:"zone,omitempty" jsonschema:"DNS zone name the record belongs to (used for the protected-zone guardrail)."`
+	Zone   string `json:"zone,omitempty" jsonschema:"DNS zone name the record belongs to (used for the protected-zone and allowed-zone guardrails)."`
 	Server string `json:"server,omitempty" jsonschema:"DNS server name (optional, if required by your SolidServer setup)."`
 	View   string `json:"view,omitempty" jsonschema:"DNS view name (optional, defaults to default view)."`
 }
@@ -109,7 +109,8 @@ func registerDNSTools(r *policy.Registrar, client *services.APIClientWrapper, lo
 			"records answering the same query: check with solidserver_dns_record_list first if the " +
 			"name may already resolve. Publishing a record changes what resolvers hand out, and " +
 			"clients may cache the answer for the record's TTL after it is later removed. Returns " +
-			"the created record as JSON.",
+			"the created record as JSON. When allowed zones are configured, the record name must be a " +
+			"single label or end in the zone's name, so a name cannot point at another zone.",
 	}, dnsRecordCreateHandler(client, logger, g))
 
 	policy.AddTool(r, policy.Delete, &mcp.Tool{
@@ -120,7 +121,8 @@ func registerDNSTools(r *policy.Registrar, client *services.APIClientWrapper, lo
 			"cannot be undone from this server. Resolve the exact record first with " +
 			"solidserver_dns_record_list, because a name can carry several records and removing the " +
 			"wrong one takes a live name out of service. Resolvers may keep serving the old answer " +
-			"until its TTL expires, so the effect is not immediate everywhere. Returns a " +
+			"until its TTL expires, so the effect is not immediate everywhere. When allowed zones are " +
+			"configured, the record name must be a single label or end in the zone's name. Returns a " +
 			"confirmation message.",
 	}, dnsRecordDeleteHandler(client, logger, g))
 
@@ -232,7 +234,15 @@ func validateDNSRecordDeleteInput(in *DNSRecordDeleteInput) (string, error) {
 
 func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordCreateInput) (*mcp.CallToolResult, any, error) {
+		in.Zone = strings.TrimSpace(in.Zone)
+
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedRecordName(in.Zone, in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -280,7 +290,15 @@ func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 
 func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Zone = strings.TrimSpace(in.Zone)
+
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedRecordName(in.Zone, in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -393,14 +411,8 @@ func buildDNSRrEditInput(in *DNSRecordUpdateInput) sdsclient.DnsRrEditInput {
 	return input
 }
 
-// guardrailsNeedZoneLookup reports whether a protected-zone rule is configured,
-// which the rr_id-only update input cannot be checked against directly.
-func guardrailsNeedZoneLookup(g *Guardrails) bool {
-	return g != nil && len(g.ProtectedZones) > 0
-}
-
 // lookupRecordZone resolves a resource-record ID to its zone name so the
-// protected-zone guardrail can be enforced before an edit. It fails CLOSED: an
+// protected-zone and allowed-zone guardrails can be enforced before an edit. It fails CLOSED: an
 // API error, a missing record, or a row without a zone all return an error
 // result, so an edit whose zone cannot be verified is refused rather than
 // allowed. rrID is an int formatted into the filter, so no value-escaping is
@@ -417,14 +429,16 @@ func lookupRecordZone(ctx context.Context, client *services.APIClientWrapper, lo
 		return "", errorResult("rr_id %d not found", rrID)
 	}
 	if resp.Data[0].ZoneName == nil || *resp.Data[0].ZoneName == "" {
-		return "", errorResult("cannot verify protected-zone rules: rr_id %d resolved no zone", rrID)
+		return "", errorResult("cannot verify zone rules: rr_id %d resolved no zone", rrID)
 	}
 	return *resp.Data[0].ZoneName, nil
 }
 
-// applyDNSRecordUpdateProtections enforces the protected-zone guardrail against
-// the record's real zone, resolved from its rr_id, since the update input's
-// zone is optional and a caller could omit it to sidestep a zone-name check.
+// applyDNSRecordUpdateProtections enforces the protected-zone and allowed-zone
+// guardrails against the record's real zone, resolved from its rr_id, since the
+// update input's zone is optional and a caller could omit it to sidestep a
+// zone-name check. An allow-list refusal names only the caller's rr_id, never the
+// zone the appliance returned; the protected check quotes the zone it matched.
 func applyDNSRecordUpdateProtections(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, rrID int32) *mcp.CallToolResult {
 	zone, errResult := lookupRecordZone(ctx, client, logger, rrID)
 	if errResult != nil {
@@ -433,23 +447,35 @@ func applyDNSRecordUpdateProtections(ctx context.Context, client *services.APICl
 	if err := g.CheckProtectedZone(zone); err != nil {
 		return errorResult("%v", err)
 	}
+	if err := g.CheckAllowedZone(zone); err != nil {
+		return errorResult("rr_id %d: %v", rrID, err)
+	}
 	return nil
 }
 
 func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordUpdateInput) (*mcp.CallToolResult, any, error) {
+		in.Zone = strings.TrimSpace(in.Zone)
+
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
+		}
+		// The input zone is optional, so an empty one is not refused here; the
+		// record's resolved zone is checked below.
+		if in.Zone != "" {
+			if err := g.CheckAllowedZone(in.Zone); err != nil {
+				return errorResult("%v", err), nil, nil
+			}
 		}
 		if err := validateDNSRecordUpdateInput(&in); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
 
 		// The input's zone is optional and the appliance edits by rr_id alone, so
-		// the zone-name check above is a no-op when the caller omits zone. When a
-		// protected zone is configured, resolve the record's real zone and re-check
-		// so a protected record cannot be edited by leaving zone unset.
-		if guardrailsNeedZoneLookup(g) {
+		// the zone-name checks above are a no-op when the caller omits zone. When a
+		// protected or allowed zone is configured, resolve the record's real zone
+		// and re-check so a record cannot be edited by leaving zone unset.
+		if g.hasZoneRules() {
 			if res := applyDNSRecordUpdateProtections(ctx, client, logger, g, in.RrID); res != nil {
 				return res, nil, nil
 			}
@@ -492,7 +518,12 @@ func validateDNSZoneCreateInput(in *DNSZoneCreateInput) error {
 
 func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneCreateInput) (*mcp.CallToolResult, any, error) {
+		in.Zone = strings.TrimSpace(in.Zone)
+
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 
@@ -533,7 +564,12 @@ func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger
 
 func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneDeleteInput) (*mcp.CallToolResult, any, error) {
+		in.Zone = strings.TrimSpace(in.Zone)
+
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
+			return errorResult("%v", err), nil, nil
+		}
+		if err := g.CheckAllowedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
 

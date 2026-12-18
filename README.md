@@ -114,12 +114,12 @@ for the JSON-RPC channel. For HTTP transport, set `SOLIDSERVER_TRANSPORT=http` a
   - `solidserver_dhcp_static_delete`: Delete a static DHCP reservation.
   - `solidserver_dhcp_shared_network_list`: List DHCP shared networks.
   - `solidserver_dhcp_shared_network_create`: Create a DHCP shared network.
-  - `solidserver_dhcp_shared_network_delete`: Delete a DHCP shared network (refuses when a member scope overlaps a protected subnet).
+  - `solidserver_dhcp_shared_network_delete`: Delete a DHCP shared network (refuses when a member scope overlaps a protected subnet or lies outside the allowed subnets).
   - `solidserver_dhcp_group_list`: List DHCP groups.
   - `solidserver_dhcp_group_create`: Create a DHCP group.
-  - `solidserver_dhcp_group_delete`: Delete a DHCP group (refuses when a member reservation sits inside a protected subnet).
+  - `solidserver_dhcp_group_delete`: Delete a DHCP group (refuses when a member reservation sits inside a protected subnet or outside the allowed subnets).
 - **Diagnostics**:
-  - `solidserver_doctor`: Run preflight diagnostic checks against the appliance (DNS resolution, network reachability, TLS handshake, and API authentication). It also reports the effective access policy: access level, toolset selection, disabled and hidden tools, and the protected lists.
+  - `solidserver_doctor`: Run preflight diagnostic checks against the appliance (DNS resolution, network reachability, TLS handshake, and API authentication). It also reports the effective access policy: access level, toolset selection, disabled and hidden tools, and the protected and allowed lists.
 
 ### Resources and prompts
 
@@ -161,8 +161,51 @@ the two variables to values that disagree is a startup error.
 The tools that remain exposed also honour per-object protection lists
 (`SOLIDSERVER_PROTECTED_SPACES`, `SOLIDSERVER_PROTECTED_ZONES`,
 `SOLIDSERVER_PROTECTED_SUBNETS`) that refuse mutations against named spaces, zones,
-or subnets. On start the server logs the effective policy, and `solidserver_doctor`
-reports it. See [Configuration](#configuration) for the full list.
+or subnets. On start the server logs the tool policy and, when an allow list is set, warns about the write tools no list limits, and `solidserver_doctor`
+reports the full effective policy, including the protected and allowed lists. See [Configuration](#configuration) for the full list.
+
+Write allow lists work the other way round. `SOLIDSERVER_ALLOWED_SPACES`,
+`SOLIDSERVER_ALLOWED_ZONES`, and `SOLIDSERVER_ALLOWED_SUBNETS` name the only spaces,
+DNS zones, and subnets that write tools may touch, and a write aimed anywhere else is
+refused before it reaches the appliance. A list that is not set restricts nothing. They
+limit writes only: read tools, resources, and prompts are not filtered by them. Each
+write tool is limited by the lists that match what it touches:
+
+- Space lists limit the IP, subnet, and space tools.
+- Zone lists limit the DNS record and zone tools.
+- Subnet lists limit the IP and subnet tools, and the DHCP tools that carry an address:
+  static reservations, scopes, and ranges, plus shared network and group deletes, which
+  check their member scopes or reservations.
+- Nothing limits the four VLAN tools, `solidserver_dhcp_shared_network_create`, and
+  `solidserver_dhcp_group_create`: they have no space, zone, or address. Hide them with
+  `SOLIDSERVER_TOOLSETS` or `SOLIDSERVER_DISABLED_TOOLS`. When any allow list is set, the
+  startup log warns and names every exposed write tool that no configured list limits.
+
+An allow list fails closed. A target that is empty, cannot be parsed, or cannot be
+resolved is refused, and so is an address of a family the list does not hold, an IPv6
+address with a zone, and an IPv4-mapped IPv6 address. Tools that receive only an id
+(`solidserver_ip_update`, `solidserver_subnet_update`, `solidserver_dns_record_update`)
+look the object up on the appliance first and check what it returns, and a subnet
+delete whose lookup finds nothing is refused. With any protected or allowed subnet list
+set, a scope, shared network, or group delete first resolves the object by server and
+name (a scope by its network address), needs exactly one exact match (case included)
+with a usable id and server id, checks the scope's extent or looks the members up by the
+object's id, and deletes by that id; it is refused when the object does not resolve to
+exactly one match. Deleting a shared network
+or group that has no member scope or reservation is also refused when allowed subnets are set, because an empty object cannot be shown
+to be inside the allowed subnets. A range, a subnet, or a resize must
+lie inside one allowed prefix; one that spans two adjacent allowed prefixes is refused.
+Allowed space names match exactly after trimming surrounding spaces, including case,
+because the appliance's case rules for space names are not known; a space spelled in
+another case counts as a different space, and the space an update resolves is compared the
+same way. Zones match without regard to case, and a trailing dot is ignored. With allowed
+zones set, a DNS record name must be a single label relative to the zone, or end in the
+zone's name; any other name could belong to a different zone and is refused. A protected
+list wins over an allow list: an object in both is refused.
+An allow-list refusal names the list and the identifiers you passed, never a value the
+appliance returned. With `solidserver_ip_create` and no `hostaddr`, the first free address of the
+subnet is checked, so a list narrower than the subnet can refuse it; pass a `hostaddr`
+inside the list instead.
 
 These controls narrow what a client can attempt; they are defense in depth. The
 rights of the appliance API token remain the primary boundary, so scope the token to
@@ -200,6 +243,9 @@ The server is configured via environment variables:
 | `SOLIDSERVER_PROTECTED_SPACES` | Comma-separated space names that refuse mutation | |
 | `SOLIDSERVER_PROTECTED_ZONES` | Comma-separated DNS zones that refuse mutation | |
 | `SOLIDSERVER_PROTECTED_SUBNETS` | Comma-separated subnets that refuse mutation | |
+| `SOLIDSERVER_ALLOWED_SPACES` | Comma-separated space names. When set, write tools may touch only these spaces, matched exactly (case-sensitive) after trimming; a protected space is still refused. Reads are not filtered | |
+| `SOLIDSERVER_ALLOWED_ZONES` | Comma-separated DNS zones. When set, write tools may touch only these zones; a protected zone is still refused. Reads are not filtered | |
+| `SOLIDSERVER_ALLOWED_SUBNETS` | Comma-separated CIDR prefixes, IPv4 or IPv6, with no host bits set. When set, write tools may touch only addresses inside them; a protected subnet is still refused. Reads are not filtered | |
 | `SOLIDSERVER_HTTP_TIMEOUT` | Per-request timeout to the appliance (e.g. `30s`, `1m`) | `30s` |
 | `SOLIDSERVER_MAX_RETRIES` | Retry attempts for transient appliance failures; a create or delete is not re-sent once it may have reached the appliance | `3` |
 | `SOLIDSERVER_RATE_LIMIT` | Client-side request rate cap in requests/sec (`0` = unlimited) | `0` |
@@ -213,7 +259,10 @@ cannot be silently ignored. The same holds for the tool policy: an unknown
 `SOLIDSERVER_ACCESS` level, an empty entry in `SOLIDSERVER_TOOLSETS` or
 `SOLIDSERVER_DISABLED_TOOLS` (`dns,,dhcp`, a trailing comma), a toolset or tool name
 that does not exist, and `SOLIDSERVER_READ_ONLY` contradicting `SOLIDSERVER_ACCESS`
-(`true` with `write` or `full`, `false` with `read`) all stop startup.
+(`true` with `write` or `full`, `false` with `read`) all stop startup. So does a
+malformed entry in an allow list: an empty entry, an invalid zone name, or a subnet that
+does not parse, has host bits set (`10.0.0.1/24`), or is an IPv4-mapped IPv6 prefix. The
+protected lists skip a malformed entry instead.
 
 ## Usage
 

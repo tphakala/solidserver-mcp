@@ -27,10 +27,10 @@ const (
 
 // addrExtent is the inclusive first-and-last address of a network object,
 // resolved from the appliance so a delete or edit that names the object by less
-// than its full CIDR can be checked against protected-subnet rules for its whole
-// range. Empty fields mean the extent could not be resolved; the guardrail
-// treats an empty extent as no overlap and the caller decides whether to fail
-// closed.
+// than its full CIDR can be checked against the protected and allowed subnets for
+// its whole range. Empty fields mean the extent could not be resolved; the
+// protected-subnet check treats an empty extent as no overlap and the caller
+// decides whether to fail closed.
 type addrExtent struct {
 	start string
 	end   string

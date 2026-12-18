@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tphakala/ruori/policy"
+	"github.com/tphakala/solidserver-mcp/tools"
 )
 
 const (
@@ -49,6 +51,9 @@ const (
 	envProtectedSpaces  = "SOLIDSERVER_PROTECTED_SPACES"
 	envProtectedZones   = "SOLIDSERVER_PROTECTED_ZONES"
 	envProtectedSubnets = "SOLIDSERVER_PROTECTED_SUBNETS"
+	envAllowedSpaces    = "SOLIDSERVER_ALLOWED_SPACES"
+	envAllowedZones     = "SOLIDSERVER_ALLOWED_ZONES"
+	envAllowedSubnets   = "SOLIDSERVER_ALLOWED_SUBNETS"
 	envHTTPTimeout      = "SOLIDSERVER_HTTP_TIMEOUT"
 	envMaxRetries       = "SOLIDSERVER_MAX_RETRIES"
 	envRateLimit        = "SOLIDSERVER_RATE_LIMIT"
@@ -73,6 +78,9 @@ type Config struct {
 	ProtectedSpaces  []string
 	ProtectedZones   []string
 	ProtectedSubnets []string
+	AllowedSpaces    []string
+	AllowedZones     []string
+	AllowedSubnets   []netip.Prefix
 	HTTPTimeout      time.Duration
 	MaxRetries       int
 	RateLimit        float64
@@ -263,6 +271,86 @@ func parseToolPolicy(cfg *Config) error {
 	return nil
 }
 
+// parseAccessPolicy reads everything that decides what a client may see and do:
+// the access level, the toolset and disabled-tool selection, and the write
+// allow lists.
+func parseAccessPolicy(cfg *Config) error {
+	if err := parseAccess(cfg); err != nil {
+		return err
+	}
+	if err := parseToolPolicy(cfg); err != nil {
+		return err
+	}
+	return parseAllowLists(cfg)
+}
+
+// parseAllowLists reads the write allow lists. They narrow what a client may
+// change, so every malformed entry stops startup: skipping it would leave a
+// list that is shorter than the operator wrote. A variable that is unset or
+// blank is no list and restricts nothing, as for the other list variables.
+func parseAllowLists(cfg *Config) error {
+	spaces, err := parseStrictList(envAllowedSpaces)
+	if err != nil {
+		return err
+	}
+	cfg.AllowedSpaces = spaces
+
+	zones, err := parseAllowedZones()
+	if err != nil {
+		return err
+	}
+	cfg.AllowedZones = zones
+
+	subnets, err := parseAllowedSubnets()
+	if err != nil {
+		return err
+	}
+	cfg.AllowedSubnets = subnets
+	return nil
+}
+
+// parseAllowedZones reads SOLIDSERVER_ALLOWED_ZONES: each entry must be a valid
+// domain name, stored lower-case without a trailing dot.
+func parseAllowedZones() ([]string, error) {
+	zones, err := parseStrictList(envAllowedZones)
+	if err != nil {
+		return nil, err
+	}
+	for i, zone := range zones {
+		if err := tools.ValidateDomainName(zone, "zone"); err != nil {
+			return nil, fmt.Errorf("invalid %s entry %q: %w", envAllowedZones, zone, err)
+		}
+		zones[i] = tools.NormalizeZone(zone)
+	}
+	return zones, nil
+}
+
+// parseAllowedSubnets reads SOLIDSERVER_ALLOWED_SUBNETS: each entry must be a
+// CIDR with no host bits and no IPv4-mapped IPv6 address. A prefix like
+// 10.0.0.1/24 is rejected rather than masked, so the operator sees what the
+// server will actually allow.
+func parseAllowedSubnets() ([]netip.Prefix, error) {
+	entries, err := parseStrictList(envAllowedSubnets)
+	if err != nil {
+		return nil, err
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range entries {
+		p, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s entry %q: %w", envAllowedSubnets, entry, err)
+		}
+		if p.Addr().Is4In6() {
+			return nil, fmt.Errorf("invalid %s entry %q: IPv4-mapped IPv6 prefixes are not supported, write the IPv4 prefix", envAllowedSubnets, entry)
+		}
+		if masked := p.Masked(); p != masked {
+			return nil, fmt.Errorf("invalid %s entry %q: host bits are set, did you mean %q", envAllowedSubnets, entry, masked)
+		}
+		prefixes = append(prefixes, p)
+	}
+	return prefixes, nil
+}
+
 func parseResilience(cfg *Config) error {
 	cfg.HTTPTimeout = defaultHTTPTimeout
 	if timeoutStr := os.Getenv(envHTTPTimeout); timeoutStr != "" {
@@ -359,10 +447,7 @@ func LoadConfig() (Config, error) {
 	if err := parseBools(&cfg); err != nil {
 		return Config{}, err
 	}
-	if err := parseAccess(&cfg); err != nil {
-		return Config{}, err
-	}
-	if err := parseToolPolicy(&cfg); err != nil {
+	if err := parseAccessPolicy(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := parseResilience(&cfg); err != nil {

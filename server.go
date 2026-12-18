@@ -43,7 +43,9 @@ func newMCPServer(c *tools.Catalog) *mcp.Server {
 
 // run is the main entry point for the server logic. It builds the client and
 // the tool catalog before any transport binds or reads stdin, so an invalid
-// policy stops startup instead of the first request.
+// policy stops startup instead of the first request. It logs the effective
+// tool policy and, when an allow list is set, a warning that names the exposed
+// write tools no configured list limits.
 func run(ctx context.Context, cfg *Config, logger *slog.Logger) error {
 	logger.Info("solidserver-mcp starting", "version", version, "transport", cfg.Transport)
 
@@ -68,6 +70,9 @@ func run(ctx context.Context, cfg *Config, logger *slog.Logger) error {
 		"policy", c.PolicyString(),
 		"exposed", len(c.Exposed()),
 		"hidden", c.Hidden())
+	if unscoped := c.UnscopedWrites(); len(unscoped) > 0 {
+		logger.Warn("write tools that no configured allow list constrains", "tools", unscoped)
+	}
 
 	switch cfg.Transport {
 	case TransportStdio:
@@ -100,6 +105,9 @@ func guardrailsFromConfig(cfg *Config) *tools.Guardrails {
 		ProtectedSpaces:  cfg.ProtectedSpaces,
 		ProtectedZones:   cfg.ProtectedZones,
 		ProtectedSubnets: cfg.ProtectedSubnets,
+		AllowedSpaces:    cfg.AllowedSpaces,
+		AllowedZones:     cfg.AllowedZones,
+		AllowedSubnets:   cfg.AllowedSubnets,
 	}
 }
 
