@@ -185,3 +185,40 @@ func TestFenceContractOverSession(t *testing.T) {
 		unfence(t, resultText(res))
 	})
 }
+
+// TestFenceBodyCap pins the cap the README documents: a list result whose
+// fenced body is over 256 KiB reaches the client as one fenced block holding the
+// truncation marker, and one just under it is passed through whole. The cap is
+// written out here rather than read from the fence package, so a changed
+// default shows up as a failure.
+func TestFenceBodyCap(t *testing.T) {
+	const capBytes = 256 << 10
+	tests := []struct {
+		name      string
+		nameBytes int
+		truncated bool
+	}{
+		{"below the cap", capBytes - 22*1024, false},
+		{"above the cap", capBytes + 8*1024, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"data":[{"domain_name":"` + strings.Repeat("a", tt.nameBytes) + `"}]}`
+			cs, _ := connectVlanTools(t, http.StatusOK, body)
+			res := callVlanDomainList(t, cs, `{}`)
+			if res.IsError {
+				t.Fatalf("unexpected error result: %.200s", resultText(res))
+			}
+			line := unfence(t, resultText(res))
+			if got := strings.Contains(line, `"truncated":true`); got != tt.truncated {
+				t.Errorf("truncated marker present = %v, want %v (body %d bytes)", got, tt.truncated, len(line))
+			}
+			if tt.truncated && len(line) > capBytes {
+				t.Errorf("truncated body is %d bytes, over the %d cap", len(line), capBytes)
+			}
+			if !tt.truncated && !strings.Contains(line, `"has_more"`) {
+				t.Errorf("an untruncated list body should carry has_more: %.200s", line)
+			}
+		})
+	}
+}
