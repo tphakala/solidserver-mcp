@@ -282,8 +282,6 @@ type CommonListRequester[T any] func(ctx context.Context, where string, limit, o
 
 // clampLimit applies the effective page-size bounds: a non-positive requested
 // limit becomes defaultListLimit and one above maxListLimit is capped there.
-// commonListHandler and the list handlers' early parameter-validation error
-// paths share it, so every list reports the same effective Limit.
 func clampLimit(limit int32) int32 {
 	if limit <= 0 {
 		return defaultListLimit

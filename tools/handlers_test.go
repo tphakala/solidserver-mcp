@@ -892,6 +892,18 @@ func TestFindFreeIPErrorIsFenced(t *testing.T) {
 	}
 }
 
+// TestFreeLookupErrorLogsCause pins that a lookup failure keeps the appliance
+// answer for the server log while Error stays free of it.
+func TestFreeLookupErrorLogsCause(t *testing.T) {
+	err := &freeLookupError{subnet: testSubnet, err: errors.New("lookup blew up")}
+	if strings.Contains(err.Error(), "blew up") {
+		t.Errorf("Error must not carry the appliance text: %q", err.Error())
+	}
+	if got := err.LogValue().String(); !strings.Contains(got, "lookup blew up") || !strings.Contains(got, testSubnet) {
+		t.Errorf("log value %q lacks the subnet or the cause", got)
+	}
+}
+
 // TestHandlerInputValidationRejectsLocally confirms every handler's client-side
 // validation fires before making an HTTP request. The fake appliance returns
 // HTTP 200 with an empty body; if a request is made, the test fails on the count.

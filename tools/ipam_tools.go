@@ -288,6 +288,12 @@ func (e *freeLookupError) Error() string {
 
 func (e *freeLookupError) Unwrap() error { return e.err }
 
+// LogValue puts the appliance's answer in the server log, which Error leaves
+// out so it cannot reach a client result by accident.
+func (e *freeLookupError) LogValue() slog.Value {
+	return slog.StringValue(e.Error() + ": " + e.err.Error())
+}
+
 func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (netip.Addr, error) {
 	authCtx := client.AuthContext(ctx)
 	logger.Debug("searching for free IP", "subnet", subnet, "space", space)
