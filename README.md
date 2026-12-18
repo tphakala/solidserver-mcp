@@ -164,6 +164,10 @@ The tools that remain exposed also honour per-object protection lists
 or subnets. On start the server logs the effective policy, and `solidserver_doctor`
 reports it. See [Configuration](#configuration) for the full list.
 
+These controls narrow what a client can attempt; they are defense in depth. The
+rights of the appliance API token remain the primary boundary, so scope the token to
+what the deployment needs.
+
 ### Output and error contract
 
 - **Untrusted-data fencing**: SOLIDserver free-text fields (record comments, object names, descriptions, class metadata, appliance error messages) are writable by anyone who can create or edit an object, so they are a prompt-injection surface. Every appliance-derived result is one text block of four lines: a note telling the model to treat the contents as data, not instructions, an opening `<untrusted-data source="solidserver">` tag, the data as compact one-line JSON, and the closing tag. Tools return no `structuredContent` and declare no output schema, because a structured copy of the data would sit outside the fence; clients read the data from the fenced text. The server's own refusals (validation errors, guardrail refusals) arrive as plain text, so a safety refusal is never labelled as ignorable data. Argument-validation errors produced by the MCP SDK before a tool runs arrive fenced. The fence format comes from [ruori](https://github.com/tphakala/ruori).
@@ -189,7 +193,7 @@ The server is configured via environment variables:
 | `SOLIDSERVER_HTTP_HOST` | Host/IP to bind the HTTP server (http transport) | `127.0.0.1` |
 | `SOLIDSERVER_HTTP_PORT` | Port for HTTP transport | `8080` |
 | `SOLIDSERVER_SOCKET` | Absolute Unix socket path (unix transport) | `$XDG_RUNTIME_DIR/solidserver-mcp.sock`, else `/tmp/solidserver-mcp.sock` |
-| `SOLIDSERVER_ACCESS` | Access level: `read`, `write`, or `full` | `full` |
+| `SOLIDSERVER_ACCESS` | Access level: `read`, `write`, or `full`. Defense in depth: the appliance token's rights stay the primary boundary | `full` |
 | `SOLIDSERVER_TOOLSETS` | Comma-separated toolsets to expose: `ipam`, `dns`, `dhcp`, `vlan`. `solidserver_doctor` is outside every toolset and is never hidden by this setting | all |
 | `SOLIDSERVER_DISABLED_TOOLS` | Comma-separated tool names to hide, for example `solidserver_ip_delete` | |
 | `SOLIDSERVER_READ_ONLY` | Alias for `SOLIDSERVER_ACCESS=read` when `true`; combining it with a conflicting `SOLIDSERVER_ACCESS` is a startup error | unset |

@@ -16,8 +16,8 @@ type toolPhrase struct {
 // instructionFamily is one sentence of the server instructions: the tool name
 // globs it introduces, what they are for, and one phrase per tool. A phrase
 // appears only when its tool is exposed, so the instructions never advertise a
-// tool the policy hides. TestInstructionsFollowExposure requires every
-// registered tool to have a phrase here.
+// tool the policy hides. TestInstructionPhrases requires every registered tool
+// except the doctor, which has its own sentence, to have a phrase here.
 type instructionFamily struct {
 	globs   []string
 	subject string
