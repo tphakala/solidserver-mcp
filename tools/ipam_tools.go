@@ -310,8 +310,8 @@ const maxFreeIPAttempts = 3
 // refusedByAppliance reports whether an add failed because the appliance
 // answered with a client error, so it processed the request and rejected it.
 // 408 and 429 are excluded: neither says the address was refused (the transport
-// re-sends a 429 itself, services/retry.go:95-103). Transport errors, 5xx and
-// undecodable 2xx replies may follow a commit, so they are not refusals.
+// re-sends a 429 itself, services/retry.go mayRetryStatus). Transport errors,
+// 5xx and undecodable 2xx replies may follow a commit, so they are not refusals.
 func refusedByAppliance(httpResp *http.Response) bool {
 	return httpResp != nil &&
 		httpResp.StatusCode >= http.StatusBadRequest && httpResp.StatusCode < http.StatusInternalServerError &&

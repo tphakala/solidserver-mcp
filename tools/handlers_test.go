@@ -118,7 +118,7 @@ func (f *fakeAppliance) setResponse(path string, status int, body string) {
 // 429, 502, 503 and 504 for a GET: the client transport retries those and would
 // consume the next queued reply. A POST is re-sent only after a 429 (a failed
 // dial or proxy connect never reaches the fake), so keep 429 out of queued add
-// replies too (services/retry.go:91-98).
+// replies too (services/retry.go, mayRetryStatus and requestNeverSent).
 func (f *fakeAppliance) queueResponses(path string, rs ...fakeResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -756,7 +756,8 @@ func TestIPCreateRetriesWhenFreeAddressIsTaken(t *testing.T) {
 
 // TestRefusedByAppliance pins which add replies count as the appliance refusing
 // the address. It calls the classifier directly so the 429 row runs without the
-// client transport's own 429 retries and backoff (services/retry.go:98).
+// client transport's own 429 retries and backoff (services/retry.go,
+// mayRetryStatus and waitRetry).
 func TestRefusedByAppliance(t *testing.T) {
 	cases := []struct {
 		name string
