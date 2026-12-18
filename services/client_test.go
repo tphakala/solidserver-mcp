@@ -524,8 +524,8 @@ func (tc replayCase) run(t *testing.T) {
 // error for an allocation that succeeded, or allocate twice, and replaying a
 // delete after the appliance committed it would report a failure for an object
 // that is gone. Such a request whose dial or proxy connection failed, or that
-// was answered 429, was not processed and keeps its retries, as do GET, HEAD
-// and PUT.
+// was answered 429, was not processed and keeps its retries, as do GET, HEAD,
+// OPTIONS, TRACE and PUT.
 func TestRetryTransport_ReplayAfterSend(t *testing.T) {
 	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
 	dialRefused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
@@ -547,6 +547,10 @@ func TestRetryTransport_ReplayAfterSend(t *testing.T) {
 		{"POST is not re-sent after a read timeout", http.MethodPost, 0, readTimeout, 1},
 		{"PATCH is not re-sent after a 503", http.MethodPatch, http.StatusServiceUnavailable, nil, 1},
 		{"PUT is re-sent after a 503", http.MethodPut, http.StatusServiceUnavailable, nil, 3},
+		{"OPTIONS is re-sent after a 503", http.MethodOptions, http.StatusServiceUnavailable, nil, 3},
+		{"OPTIONS is re-sent after a connection reset", http.MethodOptions, 0, readReset, 3},
+		{"TRACE is re-sent after a 503", http.MethodTrace, http.StatusServiceUnavailable, nil, 3},
+		{"TRACE is re-sent after a connection reset", http.MethodTrace, 0, readReset, 3},
 		{"HEAD is re-sent after a 503", http.MethodHead, http.StatusServiceUnavailable, nil, 3},
 		{"PUT is re-sent after a connection reset", http.MethodPut, 0, readReset, 3},
 		{"DELETE is not re-sent after a connection reset", http.MethodDelete, 0, readReset, 1},
