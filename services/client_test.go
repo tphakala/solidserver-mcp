@@ -470,7 +470,7 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// replayCase is one row of TestRetryTransport_NonIdempotentReplay. When err is
+// replayCase is one row of TestRetryTransport_ReplayAfterSend. When err is
 // set the base transport returns it; otherwise a test server answers status.
 type replayCase struct {
 	name         string
@@ -518,13 +518,15 @@ func (tc replayCase) run(t *testing.T) {
 	}
 }
 
-// TestRetryTransport_NonIdempotentReplay pins when a request is sent again.
-// A POST that may have reached the appliance is never re-sent: replaying a
-// create after the appliance committed it would report an error for an
-// allocation that succeeded, or allocate twice. A POST whose dial or proxy
-// connection failed, or that was answered 429, was not processed and keeps its
-// retries, as do idempotent methods.
-func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
+// TestRetryTransport_ReplayAfterSend pins when a request is sent again.
+// A POST, PATCH or DELETE that may have reached the appliance is never
+// re-sent: replaying a create after the appliance committed it would report an
+// error for an allocation that succeeded, or allocate twice, and replaying a
+// delete after the appliance committed it would report a failure for an object
+// that is gone. Such a request whose dial or proxy connection failed, or that
+// was answered 429, was not processed and keeps its retries, as do GET, HEAD
+// and PUT.
+func TestRetryTransport_ReplayAfterSend(t *testing.T) {
 	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
 	dialRefused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	errNotTransient := errors.New("tls: failed to verify certificate")
@@ -546,10 +548,60 @@ func TestRetryTransport_NonIdempotentReplay(t *testing.T) {
 		{"PATCH is not re-sent after a 503", http.MethodPatch, http.StatusServiceUnavailable, nil, 1},
 		{"PUT is re-sent after a 503", http.MethodPut, http.StatusServiceUnavailable, nil, 3},
 		{"HEAD is re-sent after a 503", http.MethodHead, http.StatusServiceUnavailable, nil, 3},
-		{"DELETE is re-sent after a connection reset", http.MethodDelete, 0, readReset, 3},
+		{"PUT is re-sent after a connection reset", http.MethodPut, 0, readReset, 3},
+		{"DELETE is not re-sent after a connection reset", http.MethodDelete, 0, readReset, 1},
+		{"DELETE is not re-sent after an unexpected EOF", http.MethodDelete, 0, io.ErrUnexpectedEOF, 1},
+		{"DELETE is not re-sent after a read timeout", http.MethodDelete, 0, readTimeout, 1},
+		{"DELETE is not re-sent after a 502", http.MethodDelete, http.StatusBadGateway, nil, 1},
+		{"DELETE is not re-sent after a 503", http.MethodDelete, http.StatusServiceUnavailable, nil, 1},
+		{"DELETE is not re-sent after a 504", http.MethodDelete, http.StatusGatewayTimeout, nil, 1},
+		{"DELETE is re-sent after a 429", http.MethodDelete, http.StatusTooManyRequests, nil, 3},
+		{"DELETE is re-sent when the dial was refused", http.MethodDelete, 0, dialRefused, 3},
+		{"DELETE is re-sent when the proxy connection failed", http.MethodDelete, 0, proxyConnectTimeout, 3},
 		{"GET is not re-sent after a non-transient error", http.MethodGet, 0, errNotTransient, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, tc.run)
+	}
+}
+
+// TestRetryTransport_DeleteLostResponseIsNotReplayed pins the scenario of a
+// delete the appliance committed before the response was lost: the base
+// transport fails the first DELETE after the request was sent and would answer
+// 404 (object gone) to a second one. The transport must surface the first
+// failure and never send the second request.
+func TestRetryTransport_DeleteLostResponseIsNotReplayed(t *testing.T) {
+	lostResponses := map[string]func() (*http.Response, error){
+		"connection reset": func() (*http.Response, error) {
+			return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+		},
+		"504 from a proxy": func() (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusGatewayTimeout, Body: http.NoBody}, nil
+		},
+	}
+	for name, first := range lostResponses {
+		t.Run(name, func(t *testing.T) {
+			var attempts int32
+			rt := &RetryTransport{
+				MaxRetries: 2, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond,
+				Base: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+					if atomic.AddInt32(&attempts, 1) == 1 {
+						return first()
+					}
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}),
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, "http://appliance.invalid/api", http.NoBody)
+			if err != nil {
+				t.Fatalf("NewRequestWithContext: %v", err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if got := atomic.LoadInt32(&attempts); got != 1 {
+				t.Errorf("attempts = %d, want 1 (the second answer is a 404; got resp %v, err %v)", got, resp, err)
+			}
+		})
 	}
 }
