@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -369,6 +370,31 @@ func TestRunStartup(t *testing.T) {
 				t.Fatalf("run error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestRunLogsToolPolicy pins the startup log line an operator reads to see why a
+// tool is missing: the access level, the policy summary and the hidden tools.
+func TestRunLogsToolPolicy(t *testing.T) {
+	cfg := &Config{
+		Transport:   TransportHTTP,
+		Host:        "solidserver.invalid",
+		TokenID:     "token-id",
+		TokenSecret: "token-secret",
+		HTTPHost:    "127.0.0.1",
+		Access:      policy.AccessRead,
+		Toolsets:    []string{"dns"},
+	}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, cfg, slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, want := range []string{`msg="tool policy"`, "access=read", "classes=read", "toolsets=dns", "exposed=", "solidserver_dns_record_create", "solidserver_ip_list"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("startup log lacks %q:\n%s", want, buf.String())
+		}
 	}
 }
 

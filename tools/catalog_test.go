@@ -222,6 +222,36 @@ func TestCatalogFiltersResourcesAndPrompts(t *testing.T) {
 	}
 }
 
+// TestEachResourceFollowsItsTool denies one read tool at a time and checks that
+// exactly the resource that tool backs disappears. The tool-to-resource table is
+// spelled out here, so a gate pointing at a sibling tool of the same toolset
+// (for example dns_record_list on the zones resource) fails.
+func TestEachResourceFollowsItsTool(t *testing.T) {
+	backing := map[string]string{
+		"solidserver_space_list":       uriSpaces,
+		"solidserver_dns_zone_list":    uriDNSZones,
+		"solidserver_vlan_domain_list": uriVLANDomains,
+		"solidserver_dhcp_server_list": uriDHCPServers,
+		"solidserver_subnet_info":      tmplSubnetByID,
+		"solidserver_dns_record_list":  tmplZoneRecords,
+		"solidserver_vlan_list":        tmplDomainVLANs,
+	}
+	all := []string{uriDHCPServers, uriDNSZones, uriSpaces, uriVLANDomains, tmplZoneRecords, tmplSubnetByID, tmplDomainVLANs}
+	for tool, uri := range backing {
+		t.Run(tool, func(t *testing.T) {
+			cs := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, DisabledTools: []string{tool}})
+			resources, templates, _ := sessionNames(t, cs)
+			got := slices.Concat(resources, templates)
+			want := slices.DeleteFunc(slices.Clone(all), func(u string) bool { return u == uri })
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("with %s denied, resources = %v, want %v", tool, got, want)
+			}
+		})
+	}
+}
+
 // TestResourceAndPromptGatesNameRealTools pins that every gate names a
 // registered tool. IsExposed is false for an unknown name, so a typo in a gate
 // would silently drop its resource or prompt in every configuration.
@@ -291,6 +321,12 @@ func TestInstructionsFollowExposure(t *testing.T) {
 			opts:         &CatalogOptions{Access: policy.AccessFull, Toolsets: []string{"dns"}},
 			wantContains: []string{"solidserver_dns_*", uriDNSZones, tmplZoneRecords, "solidserver_doctor", instructionsDisabled},
 			wantOmits:    []string{"solidserver_ip_*", "solidserver_subnet_*", "solidserver_space_*", "solidserver_vlan_*", "solidserver_dhcp_*", "MCP prompts", "solidserver://spaces"},
+		},
+		{
+			name:         "doctor denied is not advertised",
+			opts:         &CatalogOptions{Access: policy.AccessFull, DisabledTools: []string{"solidserver_doctor"}},
+			wantContains: []string{instructionsDisabled, "solidserver_ip_*"},
+			wantOmits:    []string{"solidserver_doctor"},
 		},
 		{
 			name:      "vlan with both list tools denied has no resources sentence",
