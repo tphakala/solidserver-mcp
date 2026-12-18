@@ -253,9 +253,8 @@ func newTestCatalog(t *testing.T, o *CatalogOptions) *Catalog {
 	return c
 }
 
-// connectCatalog builds a catalog from o, equips an in-memory MCP server the
-// way the production constructor does (instructions, schema cache, Install) and
-// returns a connected client session. It is the single place the catalog
+// connectCatalog builds a catalog from o, builds an in-memory MCP server with
+// Catalog.NewServer, as the production constructor does, and returns a connected client session. It is the single place the catalog
 // install, NewInMemoryTransports and Connect wiring lives, shared by the tool,
 // resource, prompt and quality tests so those call sites could not drift.
 func connectCatalog(t *testing.T, o *CatalogOptions) *mcp.ClientSession {
@@ -269,11 +268,7 @@ func connectCatalogWith(t *testing.T, o *CatalogOptions) (*mcp.ClientSession, *C
 	t.Helper()
 
 	c := newTestCatalog(t, o)
-	server := mcp.NewServer(
-		&mcp.Implementation{Name: "solidserver-mcp", Version: "test"},
-		&mcp.ServerOptions{Instructions: c.Instructions(), SchemaCache: c.SchemaCache()},
-	)
-	c.Install(server)
+	server := c.NewServer(&mcp.Implementation{Name: "solidserver-mcp", Version: "test"})
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ctx := t.Context()

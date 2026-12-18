@@ -9,6 +9,9 @@ import (
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
+// doctorToolName is the doctor tool's name; the instructions test it for exposure.
+const doctorToolName = "solidserver_doctor"
+
 // DoctorInput defines optional arguments for solidserver_doctor tool.
 type DoctorInput struct{}
 
@@ -44,7 +47,7 @@ type DoctorOut struct {
 // effective policy at call time.
 func registerDoctorTool(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger, report func() AccessReport) {
 	policy.AddTool(r, policy.Read, &mcp.Tool{
-		Name:        "solidserver_doctor",
+		Name:        doctorToolName,
 		Title:       "Run SOLIDserver connectivity and credentials doctor",
 		Annotations: readOnlyTool("Run SOLIDserver connectivity and credentials doctor"),
 		Description: "Performs preflight diagnostic checks against the remote SOLIDserver appliance, " +

@@ -38,12 +38,7 @@ const (
 // way a server is built, for stdio and for every http and unix session, so the
 // catalog's seal and fence middleware are on every server a client can reach.
 func newMCPServer(c *tools.Catalog) *mcp.Server {
-	s := mcp.NewServer(
-		&mcp.Implementation{Name: "solidserver-mcp", Version: version},
-		&mcp.ServerOptions{Instructions: c.Instructions(), SchemaCache: c.SchemaCache()},
-	)
-	c.Install(s)
-	return s
+	return c.NewServer(&mcp.Implementation{Name: "solidserver-mcp", Version: version})
 }
 
 // run is the main entry point for the server logic. It builds the client and

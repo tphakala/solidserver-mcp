@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -252,14 +253,12 @@ func TestInstructionPhrases(t *testing.T) {
 			seen[tp.phrase] = tp.tool
 		}
 	}
-	have := make(map[string]bool)
-	for _, f := range instructionFamilies {
-		for _, tp := range f.tools {
-			have[tp.tool] = true
-		}
-	}
+	covered := slices.Collect(maps.Values(seen))
 	for name := range expectedTools {
-		if name != doctorToolName && !have[name] {
+		if name == doctorToolName {
+			continue
+		}
+		if !slices.Contains(covered, name) {
 			t.Errorf("tool %s has no instruction phrase", name)
 		}
 	}

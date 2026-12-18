@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -100,8 +101,6 @@ var instructionFamilies = []instructionFamily{
 }
 
 const (
-	doctorToolName = "solidserver_doctor"
-
 	instructionsOpening  = "EfficientIP SolidServer IPAM/DNS MCP Server."
 	instructionsDoctor   = "Use solidserver_doctor for diagnostics and to read the effective access policy."
 	instructionsDisabled = "Tools that are not listed are disabled by this server's configuration."
@@ -133,7 +132,7 @@ func familySentence(f instructionFamily, exposed func(string) bool) string {
 		phrases = append(phrases, tp.phrase)
 		for _, g := range f.globs {
 			glob := g + "*"
-			if strings.HasPrefix(tp.tool, g) && !containsString(globs, glob) {
+			if strings.HasPrefix(tp.tool, g) && !slices.Contains(globs, glob) {
 				globs = append(globs, glob)
 			}
 		}
@@ -142,15 +141,6 @@ func familySentence(f instructionFamily, exposed func(string) bool) string {
 		return ""
 	}
 	return fmt.Sprintf("Use %s tools for %s, including %s.", joinList(globs), f.subject, joinList(phrases))
-}
-
-func containsString(items []string, s string) bool {
-	for _, it := range items {
-		if it == s {
-			return true
-		}
-	}
-	return false
 }
 
 // resourcesSentence names the kept resources, split into fixed URIs and URI

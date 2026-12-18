@@ -45,8 +45,6 @@ type Catalog struct {
 	policy       *policy.Policy
 	guardrails   *Guardrails
 	access       string
-	toolsets     []string
-	disabled     []string
 	instructions string
 	resources    []resourceEntry
 	prompts      []promptEntry
@@ -63,8 +61,8 @@ func NewCatalog(o *CatalogOptions) (*Catalog, error) {
 
 	p := &policy.Policy{
 		Classes:  o.Access.Classes(),
-		Toolsets: o.Toolsets,
-		Deny:     o.DisabledTools,
+		Toolsets: slices.Clone(o.Toolsets),
+		Deny:     slices.Clone(o.DisabledTools),
 	}
 	r, err := policy.NewRegistrar(p, applianceFence)
 	if err != nil {
@@ -76,8 +74,6 @@ func NewCatalog(o *CatalogOptions) (*Catalog, error) {
 		policy:     p,
 		guardrails: o.Guardrails,
 		access:     o.Access.String(),
-		toolsets:   slices.Clone(o.Toolsets),
-		disabled:   slices.Clone(o.DisabledTools),
 	}
 	registerTools(r, o.Client, logger, o.Guardrails, c.accessReport)
 	if err := r.Finish(); err != nil {
@@ -135,8 +131,8 @@ func (c *Catalog) accessReport() AccessReport {
 	}
 	return AccessReport{
 		Access:           c.access,
-		Toolsets:         nonNil(c.toolsets),
-		DisabledTools:    nonNil(c.disabled),
+		Toolsets:         nonNil(c.policy.Toolsets),
+		DisabledTools:    nonNil(c.policy.Deny),
 		HiddenTools:      nonNil(c.registrar.Hidden()),
 		ProtectedSpaces:  nonNil(g.ProtectedSpaces),
 		ProtectedZones:   nonNil(g.ProtectedZones),
@@ -156,14 +152,16 @@ func nonNil(s []string) []string {
 // Instructions returns the server instructions, built from the exposed tools.
 func (c *Catalog) Instructions() string { return c.instructions }
 
-// SchemaCache returns the cache to pass as mcp.ServerOptions.SchemaCache to a
-// server built per request, so tool schemas are derived once.
-func (c *Catalog) SchemaCache() *mcp.SchemaCache { return c.registrar.SchemaCache() }
-
-// Install seals s to the exposed tools, makes it fence its errors, and adds the
-// exposed tools, resources and prompts. Every server a client can reach must
-// pass through Install.
-func (c *Catalog) Install(s *mcp.Server) {
+// NewServer returns an MCP server equipped from the catalog: instructions built
+// from the exposed tools, the shared schema cache, and the exposed tools,
+// resources and prompts, with the server sealed to them and fencing its errors.
+// Every server a client can reach is built here, so the policy holds on all of
+// them.
+func (c *Catalog) NewServer(impl *mcp.Implementation) *mcp.Server {
+	s := mcp.NewServer(impl, &mcp.ServerOptions{
+		Instructions: c.instructions,
+		SchemaCache:  c.registrar.SchemaCache(),
+	})
 	c.registrar.Install(s)
 	for _, e := range c.resources {
 		e.add(s)
@@ -171,6 +169,7 @@ func (c *Catalog) Install(s *mcp.Server) {
 	for _, e := range c.prompts {
 		s.AddPrompt(e.prompt, e.handler)
 	}
+	return s
 }
 
 // Exposed returns the sorted names of the exposed tools.
