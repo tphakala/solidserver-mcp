@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -398,5 +400,161 @@ func TestRunLogsToolPolicy(t *testing.T) {
 	}
 }
 
+// TestGuardrailsFromConfig pins that every protected and allowed list in the
+// config reaches the guardrails the handlers enforce. A dropped copy would
+// leave the operator's list silently ignored and every write allowed.
+func TestGuardrailsFromConfig(t *testing.T) {
+	cfg := &Config{
+		ProtectedSpaces:  []string{"prod"},
+		ProtectedZones:   []string{"corp.internal"},
+		ProtectedSubnets: []string{"10.0.0.0/8"},
+		AllowedSpaces:    []string{"dev"},
+		AllowedZones:     []string{"lab.example.com"},
+		AllowedSubnets:   []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24")},
+	}
+	want := &tools.Guardrails{
+		ProtectedSpaces:  cfg.ProtectedSpaces,
+		ProtectedZones:   cfg.ProtectedZones,
+		ProtectedSubnets: cfg.ProtectedSubnets,
+		AllowedSpaces:    cfg.AllowedSpaces,
+		AllowedZones:     cfg.AllowedZones,
+		AllowedSubnets:   cfg.AllowedSubnets,
+	}
+	if got := guardrailsFromConfig(cfg); !reflect.DeepEqual(got, want) {
+		t.Errorf("guardrailsFromConfig = %+v, want %+v", got, want)
+	}
+}
+
+// TestRunWarnsAboutUnscopedWrites pins that startup names the exposed write
+// tools no configured allow list limits, so an operator who allow-lists only
+// zones sees that the VLAN tools stay open, and that a server with no allow list
+// does not warn.
+func TestRunWarnsAboutUnscopedWrites(t *testing.T) {
+	base := Config{
+		Transport:   TransportHTTP,
+		Host:        "solidserver.invalid",
+		TokenID:     "token-id",
+		TokenSecret: "token-secret",
+		HTTPHost:    "127.0.0.1",
+		Access:      policy.AccessFull,
+		Toolsets:    []string{"dns", "vlan"},
+	}
+	runLog := func(cfg *Config) string {
+		var buf bytes.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := run(ctx, cfg, slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return buf.String()
+	}
+	warnLines := func(log string) []string {
+		var out []string
+		for line := range strings.SplitSeq(log, "\n") {
+			if strings.Contains(line, "level=WARN") {
+				out = append(out, line)
+			}
+		}
+		return out
+	}
+
+	withZones := base
+	withZones.AllowedZones = []string{"lab.example.com"}
+	lines := warnLines(runLog(&withZones))
+	if len(lines) != 1 {
+		t.Fatalf("expected one warning, got %d: %v", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "solidserver_vlan_create") || strings.Contains(lines[0], "solidserver_dns_record_create") {
+		t.Errorf("warning should name the VLAN tools and not the zone-limited DNS tools: %s", lines[0])
+	}
+
+	if lines := warnLines(runLog(&base)); len(lines) != 0 {
+		t.Errorf("no allow list is set, but startup warned: %v", lines)
+	}
+}
+
 // The Unix socket transport end-to-end test lives in server_unix_test.go, which
 // is built only on non-Windows platforms.
+
+// TestAllowListsReachTheHandlersFromTheEnvironment loads the three allow lists
+// from the environment, builds the catalog the way run does, and calls one
+// write tool outside each list over a session. Deleting the line that copies a
+// list in guardrailsFromConfig leaves that call unrefused, so each list has its
+// own subtest. The refusals happen before any appliance request, so the client
+// can point at an unresolvable host.
+func TestAllowListsReachTheHandlersFromTheEnvironment(t *testing.T) {
+	t.Setenv(envHost, "solidserver.invalid")
+	t.Setenv(envTokenID, "token-id")
+	t.Setenv(envTokenSecret, "token-secret")
+	for _, name := range []string{envAccess, envReadOnly, envToolsets, envDisabledTools, envProtectedSpaces, envProtectedZones, envProtectedSubnets, envTransport} {
+		t.Setenv(name, "")
+	}
+	t.Setenv(envAllowedSpaces, "dev")
+	t.Setenv(envAllowedZones, "lab.example.com")
+	t.Setenv(envAllowedSubnets, "10.1.0.0/24")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	client, err := newClientFromConfig(&cfg)
+	if err != nil {
+		t.Fatalf("newClientFromConfig: %v", err)
+	}
+	c, err := tools.NewCatalog(&tools.CatalogOptions{
+		Access: cfg.Access, Guardrails: guardrailsFromConfig(&cfg), Client: client, Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	cs := connectSession(t, c)
+
+	calls := []struct{ name, tool, args, want string }{
+		{"spaces", "solidserver_space_delete", `{"name":"prod"}`, "SOLIDSERVER_ALLOWED_SPACES"},
+		{"zones", "solidserver_dns_zone_delete", `{"zone":"corp.internal"}`, "SOLIDSERVER_ALLOWED_ZONES"},
+		{"subnets", "solidserver_dhcp_static_delete", `{"server":"dhcp1","ip":"10.9.0.1"}`, "SOLIDSERVER_ALLOWED_SUBNETS"},
+	}
+	for _, call := range calls {
+		t.Run(call.name, func(t *testing.T) {
+			isError, text := callToolText(t, cs, call.tool, call.args)
+			if !isError || !strings.Contains(text, call.want) {
+				t.Errorf("%s was not refused by %s: isError=%v text=%q", call.tool, call.want, isError, text)
+			}
+		})
+	}
+}
+
+// connectSession serves the catalog over an in-memory transport and returns a
+// connected client session.
+func connectSession(t *testing.T, c *tools.Catalog) *mcp.ClientSession {
+	t.Helper()
+	server := c.NewServer(&mcp.Implementation{Name: "solidserver-mcp", Version: "test"})
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// callToolText calls a tool and returns whether it reported an error and its
+// text content.
+func callToolText(t *testing.T, cs *mcp.ClientSession, tool, args string) (isError bool, text string) {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: json.RawMessage(args)})
+	if err != nil {
+		t.Fatalf("CallTool %s: %v", tool, err)
+	}
+	var b strings.Builder
+	for _, block := range res.Content {
+		if tc, ok := block.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return res.IsError, b.String()
+}

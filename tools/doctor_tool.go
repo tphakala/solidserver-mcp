@@ -26,7 +26,8 @@ type DoctorDiagnosticData struct {
 // AccessReport describes the access policy this server runs under: the access
 // level, the toolset selection, the tools an operator disabled, the tools the
 // policy hides (the toolset and class filters plus the disabled list together),
-// and the protected object lists. It is configuration, not appliance data.
+// and the protected and allowed object lists. It is configuration, not appliance
+// data.
 type AccessReport struct {
 	Access           string   `json:"access" jsonschema:"Access level: read, write or full."`
 	Toolsets         []string `json:"toolsets" jsonschema:"Selected toolsets; empty means all."`
@@ -35,6 +36,9 @@ type AccessReport struct {
 	ProtectedSpaces  []string `json:"protected_spaces" jsonschema:"Spaces that writes refuse."`
 	ProtectedZones   []string `json:"protected_zones" jsonschema:"DNS zones that writes refuse."`
 	ProtectedSubnets []string `json:"protected_subnets" jsonschema:"Subnets that writes refuse."`
+	AllowedSpaces    []string `json:"allowed_spaces" jsonschema:"When not empty, the only spaces writes may touch."`
+	AllowedZones     []string `json:"allowed_zones" jsonschema:"When not empty, the only DNS zones writes may touch."`
+	AllowedSubnets   []string `json:"allowed_subnets" jsonschema:"When not empty, the only subnets whose addresses writes may touch."`
 }
 
 // DoctorOut is the payload shape of the doctor tool, matching the standard Data wrapper convention.
@@ -55,7 +59,7 @@ func registerDoctorTool(r *policy.Registrar, client *services.APIClientWrapper, 
 			"token authentication. Use this tool to troubleshoot connection failures, certificate " +
 			"errors, or invalid credentials before running other operations like solidserver_space_list " +
 			"or solidserver_ip_list. Also reports the effective access policy: the access level, " +
-			"toolsets, disabled and hidden tools, and protected lists, which explains why a tool is " +
+			"toolsets, disabled and hidden tools, and the protected and allowed lists, which explains why a tool is " +
 			"missing. Returns structured diagnostics and actionable remediation hints without " +
 			"exposing sensitive credentials.",
 	}, doctorHandler(client, logger, report))
