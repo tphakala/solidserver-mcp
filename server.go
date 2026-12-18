@@ -42,6 +42,10 @@ func buildServer(client *services.APIClientWrapper, logger *slog.Logger, g *tool
 		&mcp.ServerOptions{Instructions: serverInstructions},
 	)
 
+	// The fence middleware leaves the server's own refusals unfenced and fences
+	// every other error text, so it goes on every server built here.
+	s.AddReceivingMiddleware(tools.Fence().Middleware())
+
 	// Tool registration with guardrails
 	tools.RegisterAllWithGuardrails(s, client, logger, g)
 

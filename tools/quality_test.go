@@ -292,25 +292,44 @@ func TestToolInputSchemasDocumentEveryParameter(t *testing.T) {
 	}
 }
 
-// TestToolOutputSchemasDocumentEveryTool verifies that every registered tool
-// declares an output schema with structured properties.
-func TestToolOutputSchemasDocumentEveryTool(t *testing.T) {
+// TestNoToolDeclaresOutputSchema pins the fence contract: a tool with an
+// output schema gets a structuredContent copy of the appliance data, which the
+// fence middleware has to strip and which would advertise a schema the
+// middleware then contradicts.
+func TestNoToolDeclaresOutputSchema(t *testing.T) {
 	for _, tool := range listRegisteredTools(t) {
 		t.Run(tool.Name, func(t *testing.T) {
-			if tool.OutputSchema == nil {
-				t.Fatalf("tool %q has no OutputSchema declared", tool.Name)
-			}
-			schema, ok := tool.OutputSchema.(map[string]any)
-			if !ok {
-				t.Fatalf("tool %q output schema has unexpected type %T", tool.Name, tool.OutputSchema)
-			}
-			props, ok := schema["properties"].(map[string]any)
-			if !ok || len(props) == 0 {
-				t.Fatalf("tool %q output schema has no properties", tool.Name)
-			}
-			if _, ok := props["data"]; !ok {
-				t.Errorf("tool %q output schema missing 'data' property", tool.Name)
+			if tool.OutputSchema != nil {
+				t.Errorf("tool %q declares an output schema: %v", tool.Name, tool.OutputSchema)
 			}
 		})
+	}
+}
+
+// TestListToolLimitsAdviseSmallerLimitWhenTruncated pins the recovery hint the
+// README promises: a fenced body over the cap is replaced by a truncation
+// marker, and the model learns from the tool's limit description to ask for a
+// smaller page. Every *_list tool and ip_find_free must be among the tools
+// checked, so a schema change cannot leave the loop with nothing to compare.
+func TestListToolLimitsAdviseSmallerLimitWhenTruncated(t *testing.T) {
+	const hint = "If a result is cut off (truncated is true), repeat the call with a smaller limit."
+	checked := map[string]bool{}
+	for _, tool := range listRegisteredTools(t) {
+		schema, _ := tool.InputSchema.(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		limit, ok := props["limit"].(map[string]any)
+		if !ok {
+			continue
+		}
+		checked[tool.Name] = true
+		if desc, _ := limit["description"].(string); !strings.Contains(desc, hint) {
+			t.Errorf("tool %q: limit description lacks the truncation hint: %q", tool.Name, desc)
+		}
+	}
+	for _, tool := range listRegisteredTools(t) {
+		isList := strings.HasSuffix(tool.Name, "_list") || tool.Name == "solidserver_ip_find_free"
+		if isList && !checked[tool.Name] {
+			t.Errorf("list tool %q has no limit parameter to check", tool.Name)
+		}
 	}
 }

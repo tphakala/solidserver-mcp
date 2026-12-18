@@ -6,6 +6,7 @@ require (
 	github.com/efficientip-labs/solidserver-go-client v1.8.4-3
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
+	github.com/tphakala/ruori v0.1.1
 	golang.org/x/time v0.16.0
 )
 

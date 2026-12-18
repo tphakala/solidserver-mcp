@@ -20,25 +20,25 @@ import (
 // DHCP Input Structs
 type DhcpServerListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
 type DhcpScopeListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
 type DhcpRangeListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
 type DhcpLeaseListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -82,7 +82,7 @@ type DhcpRangeDeleteInput struct {
 
 type DhcpSharedNetworkListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -98,7 +98,7 @@ type DhcpSharedNetworkDeleteInput struct {
 
 type DhcpGroupListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -114,7 +114,7 @@ type DhcpGroupDeleteInput struct {
 
 type DhcpStaticListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -382,8 +382,8 @@ func prefixToDottedMask(prefix int) string {
 	return net.IP(mask).String()
 }
 
-func dhcpServerListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpServerListInput) (*mcp.CallToolResult, DhcpServerListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpServerListInput) (*mcp.CallToolResult, DhcpServerListOut, error) {
+func dhcpServerListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpServerListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpServerListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_server_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpServerData, *http.Response, error) {
@@ -404,8 +404,8 @@ func dhcpServerListHandler(client *services.APIClientWrapper, logger *slog.Logge
 	}
 }
 
-func dhcpScopeListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpScopeListInput) (*mcp.CallToolResult, DhcpScopeListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeListInput) (*mcp.CallToolResult, DhcpScopeListOut, error) {
+func dhcpScopeListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpScopeListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_scope_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpScopeData, *http.Response, error) {
@@ -426,8 +426,8 @@ func dhcpScopeListHandler(client *services.APIClientWrapper, logger *slog.Logger
 	}
 }
 
-func dhcpRangeListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpRangeListInput) (*mcp.CallToolResult, DhcpRangeListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeListInput) (*mcp.CallToolResult, DhcpRangeListOut, error) {
+func dhcpRangeListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpRangeListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_range_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpRangeData, *http.Response, error) {
@@ -448,8 +448,8 @@ func dhcpRangeListHandler(client *services.APIClientWrapper, logger *slog.Logger
 	}
 }
 
-func dhcpLeaseListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpLeaseListInput) (*mcp.CallToolResult, DhcpLeaseListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpLeaseListInput) (*mcp.CallToolResult, DhcpLeaseListOut, error) {
+func dhcpLeaseListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpLeaseListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpLeaseListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_lease_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpLeaseData, *http.Response, error) {
@@ -470,28 +470,26 @@ func dhcpLeaseListHandler(client *services.APIClientWrapper, logger *slog.Logger
 	}
 }
 
-func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpStaticAddInput) (*mcp.CallToolResult, DhcpStaticAddOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticAddInput) (*mcp.CallToolResult, DhcpStaticAddOut, error) {
-		emptyOut := DhcpStaticAddOut{Data: make([]sdsclient.DataInnerDhcpStaticAddSuccess, 0)}
-
+func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticAddInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticAddInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateIP(in.IP, "ip"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateDHCPMAC(in.MAC, "mac"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("adding static DHCP reservation", "name", in.Name, "ip", in.IP, "mac", in.MAC, "server", in.Server)
@@ -508,7 +506,7 @@ func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_static_add", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpStaticAddSuccess
@@ -517,15 +515,12 @@ func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger
 		} else {
 			data = make([]sdsclient.DataInnerDhcpStaticAddSuccess, 0)
 		}
-		out := DhcpStaticAddOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpStaticAddOut{Data: data})
 	}
 }
 
-func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpScopeCreateInput) (*mcp.CallToolResult, DhcpScopeCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeCreateInput) (*mcp.CallToolResult, DhcpScopeCreateOut, error) {
-		emptyOut := DhcpScopeCreateOut{Data: make([]sdsclient.DataInnerDhcpScopeAddSuccess, 0)}
-
+func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpScopeCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeCreateInput) (*mcp.CallToolResult, any, error) {
 		// Normalize address and prefix up front so the same value feeds the
 		// guardrail, validation, and the appliance request. Without this, a
 		// whitespace-padded address makes the protected-subnet CIDR unparseable so
@@ -534,24 +529,24 @@ func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		prefix := strings.TrimSpace(in.Prefix)
 
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnetCIDR(address, prefix); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateSubnetPrefix(address, prefix); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateOptionalString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		addr, _ := netip.ParseAddr(address)
 		if !addr.Is4() {
-			return validationErrorResult(fmt.Errorf("address %q must be IPv4: DHCP scope creation supports IPv4 scopes", in.Address), emptyOut)
+			return validationErrorResult(fmt.Errorf("address %q must be IPv4: DHCP scope creation supports IPv4 scopes", in.Address)), nil, nil
 		}
 		prefixInt, _ := strconv.Atoi(prefix)
 		mask := prefixToDottedMask(prefixInt)
@@ -572,7 +567,7 @@ func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_scope_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpScopeAddSuccess
@@ -581,8 +576,7 @@ func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpScopeAddSuccess, 0)
 		}
-		out := DhcpScopeCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpScopeCreateOut{Data: data})
 	}
 }
 
@@ -624,21 +618,19 @@ func validateDhcpRangeCreateInput(in *DhcpRangeCreateInput) error {
 	return ValidateOptionalString(in.Name, "name")
 }
 
-func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpRangeCreateInput) (*mcp.CallToolResult, DhcpRangeCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeCreateInput) (*mcp.CallToolResult, DhcpRangeCreateOut, error) {
-		emptyOut := DhcpRangeCreateOut{Data: make([]sdsclient.DataInnerDhcpRangeAddSuccess, 0)}
-
+func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		// A range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if err := g.CheckProtectedRange(in.Start, in.End); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := validateDhcpRangeCreateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating DHCP range", "server", in.Server, "start", in.Start, "end", in.End)
@@ -660,7 +652,7 @@ func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_range_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpRangeAddSuccess
@@ -669,19 +661,16 @@ func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpRangeAddSuccess, 0)
 		}
-		out := DhcpRangeCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpRangeCreateOut{Data: data})
 	}
 }
 
-func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpScopeDeleteInput) (*mcp.CallToolResult, DhcpScopeDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeDeleteInput) (*mcp.CallToolResult, DhcpScopeDeleteOut, error) {
-		emptyOut := DhcpScopeDeleteOut{Data: make([]sdsclient.DataInnerDhcpScopeDeleteSuccess, 0)}
-
+func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpScopeDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeDeleteInput) (*mcp.CallToolResult, any, error) {
 		address := strings.TrimSpace(in.Address)
 
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		// Cheap first pass: catches deleting a scope whose network address sits
 		// inside a protected subnet, without a lookup. The delete API identifies
@@ -689,14 +678,14 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		// size is unknown from the input; the enclosing case is handled by
 		// resolving the true extent below.
 		if err := g.CheckProtectedSubnet(address); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateIPv4(address, "address"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// Resolve the scope's real extent from the appliance and refuse if it
@@ -704,7 +693,7 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		// be narrowed to dodge this, so the size is taken from the appliance, not
 		// the input.
 		if res := applyDhcpScopeDeleteExtentProtection(ctx, client, logger, g, in.Server, address); res != nil {
-			return res, emptyOut, nil
+			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP scope", "server", in.Server, "address", address)
@@ -717,7 +706,7 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_scope_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpScopeDeleteSuccess
@@ -726,8 +715,7 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpScopeDeleteSuccess, 0)
 		}
-		out := DhcpScopeDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpScopeDeleteOut{Data: data})
 	}
 }
 
@@ -766,7 +754,7 @@ func applyDhcpScopeDeleteExtentProtection(ctx context.Context, client *services.
 			return errorResult("cannot verify protected-subnet rules: a scope at %q resolved no usable address extent", netAddr)
 		}
 		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
-			return errorResult("cannot delete scope %q-%q overlapping protected subnet %q", e.start, e.end, p)
+			return errorResult("cannot delete scope at %q overlapping protected subnet %q", netAddr, p)
 		}
 	}
 	return nil
@@ -782,21 +770,19 @@ func lookupDhcpScopeExtents(ctx context.Context, client *services.APIClientWrapp
 	return runDhcpScopeExtentQuery(ctx, client, logger, "solidserver_dhcp_scope_delete", where)
 }
 
-func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpRangeDeleteInput) (*mcp.CallToolResult, DhcpRangeDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeDeleteInput) (*mcp.CallToolResult, DhcpRangeDeleteOut, error) {
-		emptyOut := DhcpRangeDeleteOut{Data: make([]sdsclient.DataInnerDhcpRangeDeleteSuccess, 0)}
-
+func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		// The range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if p, ok := g.overlappingProtectedSubnet(in.Start, in.End); ok {
-			return errorResult("cannot delete a range %q-%q overlapping protected subnet %q", in.Start, in.End, p), emptyOut, nil
+			return errorResult("cannot delete a range %q-%q overlapping protected subnet %q", in.Start, in.End, p), nil, nil
 		}
 
 		if err := validateDhcpRangeDeleteInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting DHCP range", "server", in.Server, "start", in.Start, "end", in.End)
@@ -810,7 +796,7 @@ func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_range_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpRangeDeleteSuccess
@@ -819,8 +805,7 @@ func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpRangeDeleteSuccess, 0)
 		}
-		out := DhcpRangeDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpRangeDeleteOut{Data: data})
 	}
 }
 
@@ -832,22 +817,20 @@ func validateDhcpRangeDeleteInput(in *DhcpRangeDeleteInput) error {
 	return validateDhcpRangeEndpoints(in.Server, in.Start, in.End)
 }
 
-func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpStaticDeleteInput) (*mcp.CallToolResult, DhcpStaticDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticDeleteInput) (*mcp.CallToolResult, DhcpStaticDeleteOut, error) {
-		emptyOut := DhcpStaticDeleteOut{Data: make([]sdsclient.DataInnerDhcpStaticDeleteSuccess, 0)}
-
+func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateIP(in.IP, "ip"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting static DHCP reservation", "ip", in.IP, "server", in.Server)
@@ -860,7 +843,7 @@ func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Log
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_static_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpStaticDeleteSuccess
@@ -869,13 +852,12 @@ func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Log
 		} else {
 			data = make([]sdsclient.DataInnerDhcpStaticDeleteSuccess, 0)
 		}
-		out := DhcpStaticDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpStaticDeleteOut{Data: data})
 	}
 }
 
-func dhcpSharedNetworkListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpSharedNetworkListInput) (*mcp.CallToolResult, DhcpSharedNetworkListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkListInput) (*mcp.CallToolResult, DhcpSharedNetworkListOut, error) {
+func dhcpSharedNetworkListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpSharedNetworkListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_shared_network_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpSharednetworkData, *http.Response, error) {
@@ -896,8 +878,8 @@ func dhcpSharedNetworkListHandler(client *services.APIClientWrapper, logger *slo
 	}
 }
 
-func dhcpGroupListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpGroupListInput) (*mcp.CallToolResult, DhcpGroupListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupListInput) (*mcp.CallToolResult, DhcpGroupListOut, error) {
+func dhcpGroupListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpGroupListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_group_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpGroupData, *http.Response, error) {
@@ -918,8 +900,8 @@ func dhcpGroupListHandler(client *services.APIClientWrapper, logger *slog.Logger
 	}
 }
 
-func dhcpStaticListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DhcpStaticListInput) (*mcp.CallToolResult, DhcpStaticListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticListInput) (*mcp.CallToolResult, DhcpStaticListOut, error) {
+func dhcpStaticListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpStaticListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dhcp_static_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDhcpStaticData, *http.Response, error) {
@@ -940,22 +922,20 @@ func dhcpStaticListHandler(client *services.APIClientWrapper, logger *slog.Logge
 	}
 }
 
-func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpSharedNetworkCreateInput) (*mcp.CallToolResult, DhcpSharedNetworkCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkCreateInput) (*mcp.CallToolResult, DhcpSharedNetworkCreateOut, error) {
-		emptyOut := DhcpSharedNetworkCreateOut{Data: make([]sdsclient.DataInnerDhcpSharednetworkAddSuccess, 0)}
-
+func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpSharedNetworkCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkCreateInput) (*mcp.CallToolResult, any, error) {
 		// A shared network is a name-identified container with no address extent,
 		// so only the read-only guard applies; there is nothing for the
 		// protected-subnet guardrails to key on.
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating DHCP shared network", "server", in.Server, "name", in.Name)
@@ -970,7 +950,7 @@ func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *s
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_shared_network_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpSharednetworkAddSuccess
@@ -979,31 +959,28 @@ func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *s
 		} else {
 			data = make([]sdsclient.DataInnerDhcpSharednetworkAddSuccess, 0)
 		}
-		out := DhcpSharedNetworkCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpSharedNetworkCreateOut{Data: data})
 	}
 }
 
-func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpSharedNetworkDeleteInput) (*mcp.CallToolResult, DhcpSharedNetworkDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkDeleteInput) (*mcp.CallToolResult, DhcpSharedNetworkDeleteOut, error) {
-		emptyOut := DhcpSharedNetworkDeleteOut{Data: make([]sdsclient.DataInnerDhcpSharednetworkDeleteSuccess, 0)}
-
+func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpSharedNetworkDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// A shared network carries no address of its own, but deleting it can
 		// take its member scopes with it, so resolve those scopes and refuse if
 		// any overlaps a protected subnet before the destructive call.
 		if res := applyDhcpSharedNetworkDeleteExtentProtection(ctx, client, logger, g, in.Server, in.Name); res != nil {
-			return res, emptyOut, nil
+			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP shared network", "server", in.Server, "name", in.Name)
@@ -1016,7 +993,7 @@ func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *s
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_shared_network_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpSharednetworkDeleteSuccess
@@ -1025,26 +1002,23 @@ func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *s
 		} else {
 			data = make([]sdsclient.DataInnerDhcpSharednetworkDeleteSuccess, 0)
 		}
-		out := DhcpSharedNetworkDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpSharedNetworkDeleteOut{Data: data})
 	}
 }
 
-func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpGroupCreateInput) (*mcp.CallToolResult, DhcpGroupCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupCreateInput) (*mcp.CallToolResult, DhcpGroupCreateOut, error) {
-		emptyOut := DhcpGroupCreateOut{Data: make([]sdsclient.DataInnerDhcpGroupAddSuccess, 0)}
-
+func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpGroupCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupCreateInput) (*mcp.CallToolResult, any, error) {
 		// A group is a name-identified reservation container with no address
 		// extent, so only the read-only guard applies.
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating DHCP group", "server", in.Server, "name", in.Name)
@@ -1059,7 +1033,7 @@ func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_group_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpGroupAddSuccess
@@ -1068,31 +1042,28 @@ func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpGroupAddSuccess, 0)
 		}
-		out := DhcpGroupCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpGroupCreateOut{Data: data})
 	}
 }
 
-func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DhcpGroupDeleteInput) (*mcp.CallToolResult, DhcpGroupDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupDeleteInput) (*mcp.CallToolResult, DhcpGroupDeleteOut, error) {
-		emptyOut := DhcpGroupDeleteOut{Data: make([]sdsclient.DataInnerDhcpGroupDeleteSuccess, 0)}
-
+func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpGroupDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// A group carries no address of its own, but deleting it can take its
 		// member static reservations with it, so resolve those reservations and
 		// refuse if any address sits inside a protected subnet.
 		if res := applyDhcpGroupDeleteStaticProtection(ctx, client, logger, g, in.Server, in.Name); res != nil {
-			return res, emptyOut, nil
+			return res, nil, nil
 		}
 
 		logger.Info("deleting DHCP group", "server", in.Server, "name", in.Name)
@@ -1105,7 +1076,7 @@ func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dhcp_group_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDhcpGroupDeleteSuccess
@@ -1114,8 +1085,7 @@ func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDhcpGroupDeleteSuccess, 0)
 		}
-		out := DhcpGroupDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DhcpGroupDeleteOut{Data: data})
 	}
 }
 
@@ -1260,7 +1230,7 @@ func applyDhcpSharedNetworkDeleteExtentProtection(ctx context.Context, client *s
 			return errorResult("cannot verify protected-subnet rules: a scope under shared network %q resolved no usable address extent", name)
 		}
 		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
-			return errorResult("cannot delete shared network %q: its member scope %q-%q overlaps protected subnet %q", name, e.start, e.end, p)
+			return errorResult("cannot delete shared network %q: a member scope is overlapping protected subnet %q", name, p)
 		}
 	}
 	return nil

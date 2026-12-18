@@ -28,6 +28,20 @@ func assertRefusal(t *testing.T, res *mcp.CallToolResult, err error, want string
 	}
 }
 
+// assertRefusalOmits checks that an unfenced refusal does not quote any of the
+// given values. The refusals are the server's own text, so they must not echo an
+// address extent the appliance resolved; callers pass the resolved end address
+// (or the resolved start when the caller never supplied it).
+func assertRefusalOmits(t *testing.T, res *mcp.CallToolResult, omitted ...string) {
+	t.Helper()
+	text := resultText(res)
+	for _, v := range omitted {
+		if strings.Contains(text, v) {
+			t.Errorf("refusal quotes the resolved value %q: %s", v, text)
+		}
+	}
+}
+
 func assertReadOnlyError(t *testing.T, res *mcp.CallToolResult, err error) {
 	t.Helper()
 	if err != nil {
@@ -742,6 +756,7 @@ func TestSubnetUpdateGuardrailLookup(t *testing.T) {
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
 		res, _, err := subnetUpdateHandler(client, logger, g)(t.Context(), nil, SubnetUpdateInput{SubnetID: 7, Name: "renamed"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
+		assertRefusalOmits(t, res, "10.1.0.0", "10.1.0.255")
 		if fakeCalled(fake, editPath) {
 			t.Error("edit endpoint was called despite the guardrail refusal")
 		}
@@ -806,6 +821,7 @@ func TestSubnetDeleteEnclosesProtectedSubnet(t *testing.T) {
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := subnetDeleteHandler(client, logger, g)(t.Context(), nil, SubnetDeleteInput{Space: "dev", Address: "10.0.0.0"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
+		assertRefusalOmits(t, res, "10.255.255.255")
 		if fakeCalled(fake, deletePath) {
 			t.Error("delete endpoint was called despite the enclosed protected subnet")
 		}
@@ -847,6 +863,7 @@ func TestSubnetDeleteChecksAllNetworksAtAddress(t *testing.T) {
 	g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 	res, _, err := subnetDeleteHandler(client, logger, g)(t.Context(), nil, SubnetDeleteInput{Space: "dev", Address: "10.0.0.0"})
 	assertRefusal(t, res, err, "overlapping protected subnet")
+	assertRefusalOmits(t, res, "10.255.255.255")
 	if fakeCalled(fake, deletePath) {
 		t.Error("delete endpoint was called despite an enclosing block subnet at the address")
 	}
@@ -888,6 +905,7 @@ func TestDhcpScopeDeleteResolvesExtent(t *testing.T) {
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpScopeDeleteHandler(client, logger, g)(t.Context(), nil, DhcpScopeDeleteInput{Server: "dhcp1", Address: "10.0.0.0"})
 		assertRefusal(t, res, err, "overlapping protected subnet")
+		assertRefusalOmits(t, res, "10.255.255.255")
 		if fakeCalled(fake, deletePath) {
 			t.Error("delete endpoint was called despite the enclosing scope")
 		}
@@ -951,7 +969,8 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 			`{"data":[{"scope_net_addr":"10.5.0.0","scope_size":"256"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
-		assertRefusal(t, res, err, "overlaps protected subnet")
+		assertRefusal(t, res, err, "overlapping protected subnet")
+		assertRefusalOmits(t, res, "10.5.0.255")
 		if fakeCalled(fake, deletePath) {
 			t.Error("delete endpoint was called despite a protected member scope")
 		}
@@ -968,13 +987,14 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 		fake.setResponse(listPath, http.StatusOK, `{"data":[{"scope_net_addr":"192.0.2.0","scope_size":"256"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"sharednetwork_id":"7"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
-		res, out, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
+		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
 		}
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
+		out := decodeFenced[DhcpSharedNetworkDeleteOut](t, res)
 		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
 			t.Errorf("expected scope/list then sharednetwork/delete in order, got %v", got)
 		}
@@ -1085,13 +1105,14 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 		fake.setResponse(listPath, http.StatusOK, `{"data":[{"static_addr":"192.0.2.50"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"group_id":"3"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
-		res, out, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
+		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
 		}
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
+		out := decodeFenced[DhcpGroupDeleteOut](t, res)
 		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
 			t.Errorf("expected static/list then group/delete in order, got %v", got)
 		}
@@ -1294,6 +1315,7 @@ func TestSubnetUpdateInputAndSpaceGuards(t *testing.T) {
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := subnetUpdateHandler(client, logger, g)(t.Context(), nil, SubnetUpdateInput{SubnetID: 7, Prefix: "128"})
 		assertRefusal(t, res, err, "not valid for subnet")
+		assertRefusalOmits(t, res, "10.0.0.0", "10.0.0.255")
 		if fakeCalled(fake, editPath) {
 			t.Error("edit endpoint was called despite an unverifiable resize prefix")
 		}

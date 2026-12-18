@@ -18,7 +18,7 @@ type DoctorDiagnosticData struct {
 	Checks  []services.DiagnosticCheck `json:"checks" jsonschema:"List of individual diagnostic check results."`
 }
 
-// DoctorOut is the structured output for the doctor tool matching standard Data wrapper convention.
+// DoctorOut is the payload shape of the doctor tool, matching the standard Data wrapper convention.
 type DoctorOut struct {
 	Data []DoctorDiagnosticData `json:"data" jsonschema:"Diagnostic preflight check results."`
 }
@@ -38,8 +38,8 @@ func RegisterDoctorTool(s *mcp.Server, client *services.APIClientWrapper, logger
 	}, doctorHandler(client, logger))
 }
 
-func doctorHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DoctorInput) (*mcp.CallToolResult, DoctorOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DoctorInput) (*mcp.CallToolResult, DoctorOut, error) {
+func doctorHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DoctorInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DoctorInput) (*mcp.CallToolResult, any, error) {
 		logger.Info("running solidserver_doctor preflight checks")
 		var host string
 		var sslVerify bool
@@ -60,10 +60,8 @@ func doctorHandler(client *services.APIClientWrapper, logger *slog.Logger) func(
 		}
 
 		if !res.Healthy {
-			result := jsonResult(out)
-			result.IsError = true
-			return result, out, nil
+			return applianceFence.ErrorResult(out)
 		}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(out)
 	}
 }

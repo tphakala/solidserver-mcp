@@ -188,10 +188,28 @@ func TestReadyEndpoint(t *testing.T) {
 	})
 }
 
+// fencedBody returns the one-line JSON body of a fenced tool result and fails
+// unless the result is exactly one text block holding one fence.
+func fencedBody(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if len(res.Content) != 1 {
+		t.Fatalf("expected one content block, got %d", len(res.Content))
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content is %T, want text", res.Content[0])
+	}
+	lines := strings.Split(tc.Text, "\n")
+	if len(lines) != 4 || lines[1] != `<untrusted-data source="solidserver">` || lines[3] != "</untrusted-data>" {
+		t.Fatalf("not exactly one fenced block: %q", tc.Text)
+	}
+	return lines[2]
+}
+
 // TestMCPToolCallOverHTTP runs a tools/call through the real streamable HTTP
-// handler and buildServer, so tool registration and the SDK's HTTP layer are
-// exercised together. The limit is written as 3.0 to cover argument decoding
-// of an integral number on the wire.
+// handler and buildServer, so tool registration, the fence middleware and the
+// SDK's HTTP layer are exercised together. The limit is written as 3.0 to cover
+// argument decoding of an integral number on the wire.
 func TestMCPToolCallOverHTTP(t *testing.T) {
 	mux := newHTTPMux(newFakeUpstreamClient(t), slog.New(slog.DiscardHandler), nil, TransportHTTP)
 	srv := httptest.NewServer(mux)
@@ -214,15 +232,33 @@ func TestMCPToolCallOverHTTP(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("tool returned an error result: %+v", res.Content)
 	}
-	out, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("StructuredContent = %T, want a JSON object", res.StructuredContent)
+	if res.StructuredContent != nil {
+		t.Errorf("StructuredContent = %v, want none", res.StructuredContent)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(fencedBody(t, res)), &out); err != nil {
+		t.Fatalf("fenced body is not a JSON object: %v", err)
 	}
 	// The numeric Go type of a decoded JSON number differs between SDK
 	// versions, so compare the printed value.
 	if got := fmt.Sprint(out["limit"]); got != "3" {
-		t.Errorf("structured limit = %s, want 3", got)
+		t.Errorf("limit = %s, want 3", got)
 	}
+
+	// A call the SDK rejects while decoding its arguments never reaches a
+	// handler; the middleware must still fence that error text. The success-only
+	// call above would not notice a factory that builds servers without it.
+	bad, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "solidserver_vlan_domain_list",
+		Arguments: json.RawMessage(`{"limit":3.5}`),
+	})
+	if err != nil {
+		t.Fatalf("CallTool with a bad limit: %v", err)
+	}
+	if !bad.IsError {
+		t.Fatal("expected an error result for a non-integer limit")
+	}
+	fencedBody(t, bad)
 }
 
 // The Unix socket transport end-to-end test lives in server_unix_test.go, which

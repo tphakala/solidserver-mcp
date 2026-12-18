@@ -46,9 +46,6 @@ func readResourceJSON(t *testing.T, cs *mcp.ClientSession, uri string) map[strin
 	if c.MIMEType != resourceMIMEType {
 		t.Errorf("ReadResource(%s): MIMEType = %q, want %q", uri, c.MIMEType, resourceMIMEType)
 	}
-	if strings.Count(c.Text, untrustedOpen) != 1 || strings.Count(c.Text, untrustedClose) != 1 {
-		t.Errorf("ReadResource(%s): expected exactly one untrusted-data fence, got %q", uri, c.Text)
-	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(unfence(t, c.Text)), &parsed); err != nil {
 		t.Fatalf("ReadResource(%s): fenced body is not valid JSON: %v", uri, err)
@@ -223,8 +220,11 @@ func TestReadResourceApplianceError(t *testing.T) {
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("resource error leaked the appliance errmsg: %v", err)
 	}
-	// resourceResult returns a plain error; the code comes from the SDK
-	// (go-sdk v1.9.1 mcp/shared.go:232), and older SDK versions sent 0.
+	if strings.Contains(err.Error(), fenceOpen) {
+		t.Errorf("the server's own resource error must not be fenced: %v", err)
+	}
+	// resourceResult returns a fence.Refuse: the middleware keeps the text as it
+	// is and the wire code stays internal-error.
 	if got := wireCode(t, err); got != jsonrpc.CodeInternalError {
 		t.Errorf("resource error code = %d, want %d", got, jsonrpc.CodeInternalError)
 	}

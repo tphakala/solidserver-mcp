@@ -26,7 +26,7 @@ var (
 type SubnetListInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering (e.g., \"network_name LIKE 'lan%'\")."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -38,7 +38,7 @@ type SubnetInfoInput struct {
 
 type SpaceListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -196,11 +196,10 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 }
 
 //nolint:dupl // similar list logic across modules
-func subnetListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, SubnetListInput) (*mcp.CallToolResult, SubnetListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetListInput) (*mcp.CallToolResult, SubnetListOut, error) {
-		emptyOut := SubnetListOut{Data: make([]sdsclient.DataInnerIpamNetworkData, 0), Limit: clampLimit(in.Limit), Offset: in.Offset}
+func subnetListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[SubnetListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetListInput) (*mcp.CallToolResult, any, error) {
 		if err := ValidateOptionalString(in.Space, "space"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		opts := ListOptions{Where: in.Where, Limit: in.Limit, Offset: in.Offset}
@@ -327,18 +326,16 @@ func disambiguateSubnetsBySize(rows []sdsclient.DataInnerIpamNetworkData, prefix
 	return out
 }
 
-func subnetInfoHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, SubnetInfoInput) (*mcp.CallToolResult, SubnetInfoOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetInfoInput) (*mcp.CallToolResult, SubnetInfoOut, error) {
-		emptyOut := SubnetInfoOut{Data: make([]sdsclient.DataInnerIpamNetworkData, 0)}
-
+func subnetInfoHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[SubnetInfoInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetInfoInput) (*mcp.CallToolResult, any, error) {
 		id := in.ID
 		if id <= 0 {
 			if strings.TrimSpace(in.CIDR) == "" {
-				return validationErrorResult(fmt.Errorf("provide either id or cidr"), emptyOut)
+				return validationErrorResult(fmt.Errorf("provide either id or cidr")), nil, nil
 			}
 			resolved, errResult := resolveSubnetIDByCIDR(ctx, client, logger, in.CIDR, in.Space)
 			if errResult != nil {
-				return errResult, emptyOut, nil
+				return errResult, nil, nil
 			}
 			id = resolved
 		}
@@ -350,7 +347,7 @@ func subnetInfoHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_subnet_info", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamNetworkData
@@ -359,8 +356,7 @@ func subnetInfoHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 		} else {
 			data = make([]sdsclient.DataInnerIpamNetworkData, 0)
 		}
-		out := SubnetInfoOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SubnetInfoOut{Data: data})
 	}
 }
 
@@ -387,16 +383,14 @@ func validateSubnetCreateInput(in *SubnetCreateInput) error {
 	return ValidateSubnetPrefix(in.Address, in.Prefix)
 }
 
-func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, SubnetCreateInput) (*mcp.CallToolResult, SubnetCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetCreateInput) (*mcp.CallToolResult, SubnetCreateOut, error) {
-		emptyOut := SubnetCreateOut{Data: make([]sdsclient.DataInnerIpamNetworkAddSuccess, 0)}
-
+func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := checkSubnetCreateGuardrails(g, &in); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := validateSubnetCreateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating subnet", "name", in.Name, "address", in.Address, "prefix", in.Prefix, "space", in.Space)
@@ -413,7 +407,7 @@ func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_subnet_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamNetworkAddSuccess
@@ -422,30 +416,27 @@ func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		} else {
 			data = make([]sdsclient.DataInnerIpamNetworkAddSuccess, 0)
 		}
-		out := SubnetCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SubnetCreateOut{Data: data})
 	}
 }
 
-func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, SubnetDeleteInput) (*mcp.CallToolResult, SubnetDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetDeleteInput) (*mcp.CallToolResult, SubnetDeleteOut, error) {
-		emptyOut := SubnetDeleteOut{Data: make([]sdsclient.DataInnerIpamNetworkDeleteSuccess, 0)}
-
+func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.Address); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Space, "space"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateIP(in.Address, "address"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// The bare-address check above catches deleting a subnet that equals or
@@ -453,7 +444,7 @@ func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		// encloses a smaller protected subnet (its start address lies outside the
 		// protected range). Resolve the target's real extent and re-check.
 		if res := applySubnetDeleteExtentProtection(ctx, client, logger, g, in.Space, in.Address); res != nil {
-			return res, emptyOut, nil
+			return res, nil, nil
 		}
 
 		logger.Info("deleting subnet", "address", in.Address, "space", in.Space)
@@ -466,7 +457,7 @@ func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_subnet_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamNetworkDeleteSuccess
@@ -475,8 +466,7 @@ func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		} else {
 			data = make([]sdsclient.DataInnerIpamNetworkDeleteSuccess, 0)
 		}
-		out := SubnetDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SubnetDeleteOut{Data: data})
 	}
 }
 
@@ -562,7 +552,7 @@ func applySubnetUpdateProtections(ctx context.Context, client *services.APIClien
 		return errorResult("cannot verify protected-subnet rules: subnet_id %d resolved no address extent", in.SubnetID)
 	}
 	if p, ok := g.overlappingProtectedSubnet(start, end); ok {
-		return errorResult("cannot modify subnet %q-%q overlapping protected subnet %q", start, end, p)
+		return errorResult("cannot modify subnet_id %d overlapping protected subnet %q", in.SubnetID, p)
 	}
 	if prefix := strings.TrimSpace(in.Prefix); prefix != "" && start != "" {
 		// Build the resized CIDR through canonicalCIDR so a non-canonical ("08")
@@ -571,7 +561,7 @@ func applySubnetUpdateProtections(ctx context.Context, client *services.APIClien
 		// integer, so an unresolvable one here fails closed.
 		cidr, ok := canonicalCIDR(start, prefix)
 		if !ok {
-			return errorResult("cannot verify resize: prefix %q is not valid for subnet %s", prefix, start)
+			return errorResult("cannot verify resize: prefix %q is not valid for subnet_id %d", prefix, in.SubnetID)
 		}
 		if err := g.CheckProtectedSubnet(cidr); err != nil {
 			return errorResult("%v", err)
@@ -586,18 +576,16 @@ func applySubnetUpdateProtections(ctx context.Context, client *services.APIClien
 	return nil
 }
 
-func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, SubnetUpdateInput) (*mcp.CallToolResult, SubnetUpdateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetUpdateInput) (*mcp.CallToolResult, SubnetUpdateOut, error) {
-		emptyOut := SubnetUpdateOut{Data: make([]sdsclient.DataInnerIpamNetworkEditSuccess, 0)}
-
+func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetUpdateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetUpdateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := validateSubnetUpdateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// The tool receives only the numeric subnet_id, so protected-subnet and
@@ -607,7 +595,7 @@ func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		// delete would hit.
 		if guardrailsNeedAddressLookup(g) {
 			if res := applySubnetUpdateProtections(ctx, client, logger, g, &in); res != nil {
-				return res, emptyOut, nil
+				return res, nil, nil
 			}
 		}
 
@@ -620,7 +608,7 @@ func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_subnet_update", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamNetworkEditSuccess
@@ -629,8 +617,7 @@ func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 		} else {
 			data = make([]sdsclient.DataInnerIpamNetworkEditSuccess, 0)
 		}
-		out := SubnetUpdateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SubnetUpdateOut{Data: data})
 	}
 }
 
@@ -698,28 +685,26 @@ func applySubnetDeleteExtentProtection(ctx context.Context, client *services.API
 			return errorResult("cannot verify protected-subnet rules: a subnet at %q resolved no address extent", address)
 		}
 		if p, ok := g.overlappingProtectedSubnet(e.start, e.end); ok {
-			return errorResult("cannot delete subnet %q-%q overlapping protected subnet %q", e.start, e.end, p)
+			return errorResult("cannot delete subnet at %q overlapping protected subnet %q", address, p)
 		}
 	}
 	return nil
 }
 
-func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, SpaceCreateInput) (*mcp.CallToolResult, SpaceCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceCreateInput) (*mcp.CallToolResult, SpaceCreateOut, error) {
-		emptyOut := SpaceCreateOut{Data: make([]sdsclient.DataInnerIpamSpaceAddSuccess, 0)}
-
+func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateOptionalString(in.Description, "description"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating space", "name", in.Name)
@@ -734,7 +719,7 @@ func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_space_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamSpaceAddSuccess
@@ -743,24 +728,21 @@ func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 		} else {
 			data = make([]sdsclient.DataInnerIpamSpaceAddSuccess, 0)
 		}
-		out := SpaceCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SpaceCreateOut{Data: data})
 	}
 }
 
-func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, SpaceDeleteInput) (*mcp.CallToolResult, SpaceDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceDeleteInput) (*mcp.CallToolResult, SpaceDeleteOut, error) {
-		emptyOut := SpaceDeleteOut{Data: make([]sdsclient.DataInnerIpamSpaceDeleteSuccess, 0)}
-
+func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting space", "name", in.Name)
@@ -771,7 +753,7 @@ func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_space_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamSpaceDeleteSuccess
@@ -780,14 +762,13 @@ func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 		} else {
 			data = make([]sdsclient.DataInnerIpamSpaceDeleteSuccess, 0)
 		}
-		out := SpaceDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(SpaceDeleteOut{Data: data})
 	}
 }
 
 //nolint:dupl // similar list logic across modules
-func spaceListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, SpaceListInput) (*mcp.CallToolResult, SpaceListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceListInput) (*mcp.CallToolResult, SpaceListOut, error) {
+func spaceListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[SpaceListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_space_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerIpamSpaceData, *http.Response, error) {

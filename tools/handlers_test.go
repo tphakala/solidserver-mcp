@@ -248,6 +248,7 @@ func connectServer(t *testing.T, register func(s *mcp.Server)) *mcp.ClientSessio
 	t.Helper()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "solidserver-mcp", Version: "test"}, nil)
+	server.AddReceivingMiddleware(Fence().Middleware())
 	register(server)
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -867,10 +868,10 @@ func TestIPCreateNoFreeAddress(t *testing.T) {
 	}
 }
 
-// TestFindFreeIPErrorIsFenced covers the one path where appliance error text is
-// folded into a wrapped Go error and surfaced through the unfenced errorResult:
-// the free-IP lookup inside ip_create. The appliance portion must still arrive
-// fenced so it cannot be read as instructions.
+// TestFindFreeIPErrorIsFenced covers the free-IP lookup inside ip_create, the
+// one path where a failed appliance call travels as a Go error before it
+// becomes a result. The appliance text must arrive fenced exactly once, with
+// the server's own context in the structured message.
 func TestFindFreeIPErrorIsFenced(t *testing.T) {
 	client, _ := newFakeAppliance(t, http.StatusInternalServerError, `{"errno":"9","errmsg":"lookup blew up"}`)
 
@@ -882,12 +883,24 @@ func TestFindFreeIPErrorIsFenced(t *testing.T) {
 	if !res.IsError {
 		t.Fatal("expected an error result when the free-IP lookup fails")
 	}
-	text := resultText(res)
-	if !strings.Contains(text, "finding free IP in subnet") {
-		t.Errorf("expected the trusted wrapper prose, got: %s", text)
+	apiErr := decodeFenced[APIError](t, res)
+	if !strings.Contains(apiErr.Message, "finding free IP in subnet "+testSubnet) {
+		t.Errorf("expected the lookup context in the message, got: %q", apiErr.Message)
 	}
-	if strings.Count(text, untrustedOpen) != 1 || strings.Count(text, untrustedClose) != 1 {
-		t.Errorf("expected the appliance error portion fenced exactly once, got: %s", text)
+	if apiErr.Errmsg != "lookup blew up" {
+		t.Errorf("expected the appliance errmsg in the structured field, got %q", apiErr.Errmsg)
+	}
+}
+
+// TestFreeLookupErrorLogsCause pins that a lookup failure keeps the appliance
+// answer for the server log while Error stays free of it.
+func TestFreeLookupErrorLogsCause(t *testing.T) {
+	err := &freeLookupError{subnet: testSubnet, err: errors.New("lookup blew up")}
+	if strings.Contains(err.Error(), "blew up") {
+		t.Errorf("Error must not carry the appliance text: %q", err.Error())
+	}
+	if got := err.LogValue().String(); !strings.Contains(got, "lookup blew up") || !strings.Contains(got, testSubnet) {
+		t.Errorf("log value %q lacks the subnet or the cause", got)
 	}
 }
 
@@ -1230,20 +1243,33 @@ func resultText(res *mcp.CallToolResult) string {
 	return contentText(res)
 }
 
-// unfence returns the body between the untrusted-data markers, so a test can
-// parse the JSON that tool output carries inside its untrusted-data envelope.
+// Test-local copies of the fence markers, so a change to the fence format shows
+// up as a failing test rather than silently following the production constant.
+const (
+	fenceOpen  = `<untrusted-data source="solidserver">`
+	fenceClose = `</untrusted-data>`
+)
+
+// unfence checks that text is exactly one fence (a note line, the opening tag,
+// one body line, the closing tag) and returns the body line, so a test can
+// parse the JSON that tool output carries inside its envelope.
 func unfence(t *testing.T, text string) string {
 	t.Helper()
-	start := strings.Index(text, untrustedOpen)
-	if start < 0 {
-		t.Fatalf("no untrusted-data opening marker in %q", text)
+	lines := strings.Split(text, "\n")
+	if len(lines) != 4 || lines[1] != fenceOpen || lines[3] != fenceClose {
+		t.Fatalf("not exactly one fenced block of four lines: %q", text)
 	}
-	start += len(untrustedOpen)
-	rel := strings.Index(text[start:], untrustedClose)
-	if rel < 0 {
-		t.Fatalf("no untrusted-data closing marker in %q", text)
+	return lines[2]
+}
+
+// decodeFenced decodes the body of a fenced tool result into T.
+func decodeFenced[T any](t *testing.T, res *mcp.CallToolResult) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal([]byte(unfence(t, resultText(res))), &v); err != nil {
+		t.Fatalf("fenced body is not valid JSON for %T: %v (text: %s)", v, err, resultText(res))
 	}
-	return strings.TrimSpace(text[start : start+rel])
+	return v
 }
 
 // TestStructuredAPIErrorDetails verifies that errno, errmsg, HTTP status, and remediation hints
@@ -1251,7 +1277,7 @@ func unfence(t *testing.T, text string) string {
 func TestStructuredAPIErrorDetails(t *testing.T) {
 	client, _ := newFakeAppliance(t, http.StatusNotFound, `{"errno":"1404","errmsg":"space not found"}`)
 
-	res, out, err := ipListHandler(client, testLogger())(t.Context(), nil, IPListInput{
+	res, _, err := ipListHandler(client, testLogger())(t.Context(), nil, IPListInput{
 		Space: "nonexistent",
 	})
 	if err != nil {
@@ -1273,16 +1299,10 @@ func TestStructuredAPIErrorDetails(t *testing.T) {
 	if !strings.Contains(text, "verify target space") {
 		t.Errorf("expected remediation hint in error text, got: %s", text)
 	}
-	if out.Data == nil {
-		t.Errorf("expected non-nil Data slice on error, got nil")
-	}
 
 	// The error is surfaced as a structured APIError so a client can branch on
 	// fields rather than parse prose. It rides inside the untrusted-data fence.
-	var apiErr APIError
-	if err := json.Unmarshal([]byte(unfence(t, text)), &apiErr); err != nil {
-		t.Fatalf("error content is not parseable structured JSON: %v (text: %s)", err, text)
-	}
+	apiErr := decodeFenced[APIError](t, res)
 	if apiErr.Status != http.StatusNotFound {
 		t.Errorf("expected structured Status=404, got %d", apiErr.Status)
 	}
@@ -1302,7 +1322,7 @@ func TestStructuredAPIErrorDetails(t *testing.T) {
 func TestListOutputsGuaranteeArraysAndPagination(t *testing.T) {
 	client, _ := newFakeAppliance(t, http.StatusOK, `{"data":[]}`)
 
-	res, out, err := subnetListHandler(client, testLogger())(t.Context(), nil, SubnetListInput{
+	res, _, err := subnetListHandler(client, testLogger())(t.Context(), nil, SubnetListInput{
 		Space:  testSpace,
 		Limit:  25,
 		Offset: 10,
@@ -1313,6 +1333,7 @@ func TestListOutputsGuaranteeArraysAndPagination(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("expected success, got error: %s", resultText(res))
 	}
+	out := decodeFenced[SubnetListOut](t, res)
 	if out.Data == nil {
 		t.Fatal("expected non-nil Data slice, got nil")
 	}
@@ -1336,10 +1357,10 @@ func TestListOutputsGuaranteeArraysAndPagination(t *testing.T) {
 	}
 
 	text := resultText(res)
-	if strings.Contains(text, `"data": null`) {
+	if strings.Contains(text, `"data":null`) {
 		t.Errorf("output serialized null data array: %s", text)
 	}
-	if !strings.Contains(text, `"data": []`) {
+	if !strings.Contains(text, `"data":[]`) {
 		t.Errorf("output should contain empty JSON array: %s", text)
 	}
 }

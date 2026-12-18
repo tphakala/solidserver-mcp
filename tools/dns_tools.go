@@ -55,13 +55,13 @@ type DNSZoneDeleteInput struct {
 
 type DNSRecordListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like filter expression (e.g. \"zone_name='example.com' and rr_type='A'\")."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Max number of records to return (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Max number of records to return (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
 type DNSZoneListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like filter expression (e.g. \"zone_name like '%.example.com'\")."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Max number of zones to return (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Max number of zones to return (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -229,20 +229,18 @@ func validateDNSRecordDeleteInput(in *DNSRecordDeleteInput) (string, error) {
 	return rrType, nil
 }
 
-func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DNSRecordCreateInput) (*mcp.CallToolResult, DNSRecordCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordCreateInput) (*mcp.CallToolResult, DNSRecordCreateOut, error) {
-		emptyOut := DNSRecordCreateOut{Data: make([]sdsclient.DataInnerDnsRrAddSuccess, 0)}
-
+func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		rrType, err := validateDNSRecordCreateInput(&in)
 		if err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		in.Type = rrType
 
@@ -269,7 +267,7 @@ func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dns_record_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDnsRrAddSuccess
@@ -278,25 +276,22 @@ func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDnsRrAddSuccess, 0)
 		}
-		out := DNSRecordCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DNSRecordCreateOut{Data: data})
 	}
 }
 
-func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DNSRecordDeleteInput) (*mcp.CallToolResult, DNSRecordDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordDeleteInput) (*mcp.CallToolResult, DNSRecordDeleteOut, error) {
-		emptyOut := DNSRecordDeleteOut{Data: make([]sdsclient.DataInnerDnsRrDeleteSuccess, 0)}
-
+func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		rrType, err := validateDNSRecordDeleteInput(&in)
 		if err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		in.Type = rrType
 
@@ -318,7 +313,7 @@ func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dns_record_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDnsRrDeleteSuccess
@@ -327,13 +322,12 @@ func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDnsRrDeleteSuccess, 0)
 		}
-		out := DNSRecordDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DNSRecordDeleteOut{Data: data})
 	}
 }
 
-func dnsRecordListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DNSRecordListInput) (*mcp.CallToolResult, DNSRecordListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordListInput) (*mcp.CallToolResult, DNSRecordListOut, error) {
+func dnsRecordListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DNSRecordListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dns_record_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDnsRrData, *http.Response, error) {
@@ -447,18 +441,16 @@ func applyDNSRecordUpdateProtections(ctx context.Context, client *services.APICl
 	return nil
 }
 
-func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DNSRecordUpdateInput) (*mcp.CallToolResult, DNSRecordUpdateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordUpdateInput) (*mcp.CallToolResult, DNSRecordUpdateOut, error) {
-		emptyOut := DNSRecordUpdateOut{Data: make([]sdsclient.DataInnerDnsRrEditSuccess, 0)}
-
+func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordUpdateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordUpdateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := validateDNSRecordUpdateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// The input's zone is optional and the appliance edits by rr_id alone, so
@@ -467,7 +459,7 @@ func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		// so a protected record cannot be edited by leaving zone unset.
 		if guardrailsNeedZoneLookup(g) {
 			if res := applyDNSRecordUpdateProtections(ctx, client, logger, g, in.RrID); res != nil {
-				return res, emptyOut, nil
+				return res, nil, nil
 			}
 		}
 
@@ -480,7 +472,7 @@ func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dns_record_update", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDnsRrEditSuccess
@@ -489,8 +481,7 @@ func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		} else {
 			data = make([]sdsclient.DataInnerDnsRrEditSuccess, 0)
 		}
-		out := DNSRecordUpdateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DNSRecordUpdateOut{Data: data})
 	}
 }
 
@@ -507,19 +498,17 @@ func validateDNSZoneCreateInput(in *DNSZoneCreateInput) error {
 	return ValidateOptionalString(in.View, "view")
 }
 
-func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DNSZoneCreateInput) (*mcp.CallToolResult, DNSZoneCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneCreateInput) (*mcp.CallToolResult, DNSZoneCreateOut, error) {
-		emptyOut := DNSZoneCreateOut{Data: make([]sdsclient.DataInnerDnsZoneAddSuccess, 0)}
-
+func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := validateDNSZoneCreateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating DNS zone", "zone", in.Zone, "type", in.Type)
@@ -540,7 +529,7 @@ func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dns_zone_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDnsZoneAddSuccess
@@ -549,30 +538,27 @@ func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger
 		} else {
 			data = make([]sdsclient.DataInnerDnsZoneAddSuccess, 0)
 		}
-		out := DNSZoneCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DNSZoneCreateOut{Data: data})
 	}
 }
 
-func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, DNSZoneDeleteInput) (*mcp.CallToolResult, DNSZoneDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneDeleteInput) (*mcp.CallToolResult, DNSZoneDeleteOut, error) {
-		emptyOut := DNSZoneDeleteOut{Data: make([]sdsclient.DataInnerDnsZoneDeleteSuccess, 0)}
-
+func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateDomainName(in.Zone, "zone"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateOptionalString(in.Server, "server"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateOptionalString(in.View, "view"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting DNS zone", "zone", in.Zone)
@@ -589,7 +575,7 @@ func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_dns_zone_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerDnsZoneDeleteSuccess
@@ -598,14 +584,13 @@ func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger
 		} else {
 			data = make([]sdsclient.DataInnerDnsZoneDeleteSuccess, 0)
 		}
-		out := DNSZoneDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(DNSZoneDeleteOut{Data: data})
 	}
 }
 
 //nolint:dupl // similar list logic across modules
-func dnsZoneListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, DNSZoneListInput) (*mcp.CallToolResult, DNSZoneListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneListInput) (*mcp.CallToolResult, DNSZoneListOut, error) {
+func dnsZoneListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DNSZoneListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_dns_zone_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerDnsZoneData, *http.Response, error) {
