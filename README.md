@@ -171,7 +171,7 @@ The server is configured via environment variables:
 | `SOLIDSERVER_PROTECTED_ZONES` | Comma-separated DNS zones that refuse mutation | |
 | `SOLIDSERVER_PROTECTED_SUBNETS` | Comma-separated subnets that refuse mutation | |
 | `SOLIDSERVER_HTTP_TIMEOUT` | Per-request timeout to the appliance (e.g. `30s`, `1m`) | `30s` |
-| `SOLIDSERVER_MAX_RETRIES` | Retry attempts for transient appliance failures; a create is not re-sent once it may have reached the appliance | `3` |
+| `SOLIDSERVER_MAX_RETRIES` | Retry attempts for transient appliance failures; a create or delete is not re-sent once it may have reached the appliance | `3` |
 | `SOLIDSERVER_RATE_LIMIT` | Client-side request rate cap in requests/sec (`0` = unlimited) | `0` |
 | `SOLIDSERVER_LOG_REDACT_PII` | Redact PII from logs | `false` |
 

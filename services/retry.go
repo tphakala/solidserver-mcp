@@ -27,15 +27,15 @@ const (
 
 // RetryTransport wraps an http.RoundTripper with rate limiting, timeouts, and bounded retries with backoff.
 //
-// Idempotent requests (GET, PUT, DELETE and the other RFC 9110 idempotent
-// methods) are retried on transient network errors and on 429, 502, 503 and
-// 504. A non-idempotent request (POST, PATCH) is sent again only when it was
-// not processed: the dial or the proxy connection failed, or the server
-// answered 429. Any other failure of such a request (a TLS handshake failure
-// with the appliance, a timeout, EOF, a reset, 502, 503, 504) is returned
-// without a replay, because a replay after the appliance committed a create
-// reports an error for an allocation that succeeded, or allocates a second
-// object.
+// GET, HEAD, OPTIONS, TRACE and PUT are retried on transient network errors
+// and on 429, 502, 503 and 504. A POST, PATCH or DELETE is sent again only
+// when it was not processed: the dial or the proxy connection failed, or the
+// server answered 429. Any other failure of such a request (a TLS handshake
+// failure with the appliance, a timeout, EOF, a reset, 502, 503, 504) is
+// returned without a replay, because a replay after the appliance committed
+// a create reports an error for an allocation that succeeded, or allocates a
+// second object, and a replay after it committed a delete reports a failure
+// for an object that is gone.
 type RetryTransport struct {
 	Base           http.RoundTripper
 	MaxRetries     int
@@ -56,12 +56,16 @@ func isRetryableStatusCode(code int) bool {
 	}
 }
 
-// isIdempotentMethod reports whether sending a request twice has the same
-// effect as sending it once (RFC 9110 section 9.2.2).
-func isIdempotentMethod(method string) bool {
+// replayableAfterSend reports whether a request may be sent again after it
+// may have reached the appliance. GET, HEAD, OPTIONS, TRACE and PUT can: a
+// second send leaves the same state and the same answer. DELETE is idempotent
+// by RFC 9110 section 9.2.2 but is left out: when the first send committed and
+// only the response was lost, the second send fails because the object is
+// gone, and the caller sees a failure for a delete that succeeded.
+func replayableAfterSend(method string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace,
-		http.MethodPut, http.MethodDelete:
+		http.MethodPut:
 		return true
 	default:
 		return false
@@ -85,7 +89,7 @@ func mayRetryError(method string, err error) bool {
 	if !isRetryableNetworkError(err) {
 		return false
 	}
-	return isIdempotentMethod(method) || requestNeverSent(err)
+	return replayableAfterSend(method) || requestNeverSent(err)
 }
 
 // mayRetryStatus reports whether a request answered with code may be sent
@@ -95,7 +99,7 @@ func mayRetryStatus(method string, code int) bool {
 	if !isRetryableStatusCode(code) {
 		return false
 	}
-	return isIdempotentMethod(method) || code == http.StatusTooManyRequests
+	return replayableAfterSend(method) || code == http.StatusTooManyRequests
 }
 
 func isRetryableNetworkError(err error) bool {
