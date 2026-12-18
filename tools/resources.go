@@ -26,7 +26,7 @@ const (
 	resourceMIMEType = "text/plain; charset=utf-8"
 
 	// resourceListLimit requests as complete a snapshot as the tool ceiling
-	// allows. A resource is a document view, so it pulls the full first page
+	// allows (the fence cap can still truncate it). A resource is a document view, so it pulls the full first page
 	// rather than the tool default of defaultListLimit.
 	resourceListLimit = maxListLimit
 
@@ -64,8 +64,9 @@ func contentText(res *mcp.CallToolResult) string {
 // resource read. Every failure, a non-nil handler error, a nil result, or the
 // tool's own IsError path whose text is the fenced appliance error, collapses
 // to ONE generic error. The error is a fence.Refuse, which the fence middleware
-// leaves unfenced and keeps at code -32603 (ruori v0.1.1 fence/middleware.go:125-141),
-// so the attacker-controllable appliance errmsg must never reach it through any
+// leaves unfenced (ruori v0.1.1 fence/middleware.go:125-141, 178-190). The wire
+// code stays -32603, which TestReadResourceApplianceError pins. The
+// attacker-controllable appliance errmsg must never reach the error through any
 // path; the tool handler already logged the detail. Routing the handler error through
 // here too (rather than wrapping it with %w at each call site) keeps that
 // redaction single-sourced. On success it returns the handler's fenced JSON as
