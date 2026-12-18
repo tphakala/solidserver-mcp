@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/fence"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -19,8 +20,9 @@ import (
 // endpoint, validation, and untrusted-data fence as the tool it mirrors.
 const (
 	// resourceMIMEType is text/plain, not application/json, because the body is
-	// the untrusted-data envelope (prose markers wrapping JSON), not raw JSON.
-	// Unwrapping the fence yields valid JSON; see fenceUntrusted.
+	// the untrusted-data envelope (a note and markers wrapping compact JSON), not
+	// raw JSON. Unwrapping the fence yields valid JSON; the format is documented
+	// at ruori v0.1.1 fence/fence.go:4-12.
 	resourceMIMEType = "text/plain; charset=utf-8"
 
 	// resourceListLimit requests as complete a snapshot as the tool ceiling
@@ -45,8 +47,9 @@ const (
 )
 
 // contentText concatenates the text of every TextContent block in a tool
-// result. On success a delegated read handler returns exactly one fenced-JSON
-// TextContent, so this recovers that fenced body for the resource contents.
+// result. On success a delegated read handler returns exactly one TextContent
+// holding the fence.Result text, so this recovers that fenced body for the
+// resource contents.
 func contentText(res *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, c := range res.Content {
@@ -60,15 +63,16 @@ func contentText(res *mcp.CallToolResult) string {
 // resourceResult turns a delegated read handler's (result, error) into a
 // resource read. Every failure, a non-nil handler error, a nil result, or the
 // tool's own IsError path whose text is the fenced appliance error, collapses
-// to ONE generic error. The resource error channel is NOT fenced, so the
-// attacker-controllable appliance errmsg must never reach it through any path;
-// the tool handler already logged the detail. Routing the handler error through
+// to ONE generic error. The error is a fence.Refuse, which the fence middleware
+// leaves unfenced and keeps at code -32603 (ruori v0.1.1 fence/middleware.go:125-141),
+// so the attacker-controllable appliance errmsg must never reach it through any
+// path; the tool handler already logged the detail. Routing the handler error through
 // here too (rather than wrapping it with %w at each call site) keeps that
-// redaction single-sourced. On success it returns the handler's already-fenced
-// JSON as the resource text.
+// redaction single-sourced. On success it returns the handler's fenced JSON as
+// the resource text.
 func resourceResult(uri string, res *mcp.CallToolResult, err error) (*mcp.ReadResourceResult, error) {
 	if err != nil || res == nil || res.IsError {
-		return nil, fmt.Errorf("failed to read resource %s: appliance request failed", uri)
+		return nil, fence.Refuse(fmt.Sprintf("failed to read resource %s: appliance request failed", uri))
 	}
 	return &mcp.ReadResourceResult{
 		Contents: []*mcp.ResourceContents{{

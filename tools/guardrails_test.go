@@ -951,7 +951,7 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 			`{"data":[{"scope_net_addr":"10.5.0.0","scope_size":"256"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.5.0.0/16"}}
 		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
-		assertRefusal(t, res, err, "overlaps protected subnet")
+		assertRefusal(t, res, err, "overlapping protected subnet")
 		if fakeCalled(fake, deletePath) {
 			t.Error("delete endpoint was called despite a protected member scope")
 		}
@@ -968,13 +968,14 @@ func TestDhcpSharedNetworkDeleteResolvesChildScopes(t *testing.T) {
 		fake.setResponse(listPath, http.StatusOK, `{"data":[{"scope_net_addr":"192.0.2.0","scope_size":"256"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"sharednetwork_id":"7"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
-		res, out, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
+		res, _, err := dhcpSharedNetworkDeleteHandler(client, logger, g)(t.Context(), nil, DhcpSharedNetworkDeleteInput{Server: "dhcp1", Name: "campus"})
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
 		}
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
+		out := decodeFenced[DhcpSharedNetworkDeleteOut](t, res)
 		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
 			t.Errorf("expected scope/list then sharednetwork/delete in order, got %v", got)
 		}
@@ -1085,13 +1086,14 @@ func TestDhcpGroupDeleteResolvesChildStatics(t *testing.T) {
 		fake.setResponse(listPath, http.StatusOK, `{"data":[{"static_addr":"192.0.2.50"}]}`)
 		fake.setResponse(deletePath, http.StatusOK, `{"data":[{"group_id":"3"}]}`)
 		g := &Guardrails{ProtectedSubnets: []string{"10.0.0.0/8"}}
-		res, out, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
+		res, _, err := dhcpGroupDeleteHandler(client, logger, g)(t.Context(), nil, DhcpGroupDeleteInput{Server: "dhcp1", Name: "printers"})
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
 		}
 		if res == nil || res.IsError {
 			t.Fatalf("expected success, got error result: %s", resultText(res))
 		}
+		out := decodeFenced[DhcpGroupDeleteOut](t, res)
 		if got := fake.paths(); len(got) != 2 || got[0] != listPath || got[1] != deletePath {
 			t.Errorf("expected static/list then group/delete in order, got %v", got)
 		}

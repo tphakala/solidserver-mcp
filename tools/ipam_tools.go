@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -62,7 +63,7 @@ type IPFindFreeInput struct {
 type IPListInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering (e.g., \"address_name LIKE 'web%'\")."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -272,6 +273,21 @@ func freeRowStart(row *sdsclient.DataInnerIpamAddressData, subnet netip.Addr) (n
 	return start, "free_start_address_addr", nil
 }
 
+// freeLookupError is a failed free-address lookup. Error returns only the
+// server's own text; the appliance's answer stays in err and resp, and
+// allocateFreeIP renders it through apiErrorResultIn so it is fenced once.
+type freeLookupError struct {
+	subnet string
+	err    error
+	resp   *http.Response
+}
+
+func (e *freeLookupError) Error() string {
+	return "free address lookup failed in subnet " + e.subnet
+}
+
+func (e *freeLookupError) Unwrap() error { return e.err }
+
 func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, space, subnet string, logger *slog.Logger) (netip.Addr, error) {
 	authCtx := client.AuthContext(ctx)
 	logger.Debug("searching for free IP", "subnet", subnet, "space", space)
@@ -279,9 +295,7 @@ func findFirstFreeIP(ctx context.Context, client *services.APIClientWrapper, spa
 	listResp, httpResp, apiErr := listReq.Execute()
 	closeBody(httpResp)
 	if apiErr != nil {
-		// This error is surfaced to the model via an unfenced errorResult, so the
-		// appliance-derived portion is fenced here at its source.
-		return netip.Addr{}, fmt.Errorf("finding free IP in subnet %s: %s", subnet, fenceUntrusted(formatAPIError(apiErr, httpResp)))
+		return netip.Addr{}, &freeLookupError{subnet: subnet, err: apiErr, resp: httpResp}
 	}
 	if listResp == nil || len(listResp.Data) == 0 {
 		return netip.Addr{}, fmt.Errorf("no free IP found in subnet: %s (subnet must be the first address of a subnet in space %s)", subnet, space)
@@ -331,13 +345,12 @@ func addIPAddress(ctx context.Context, client *services.APIClientWrapper, logger
 }
 
 // ipCreated builds the success result for an add reply.
-func ipCreated(resp *sdsclient.IpamAddressAddSuccess) (*mcp.CallToolResult, IPCreateOut) {
+func ipCreated(resp *sdsclient.IpamAddressAddSuccess) (*mcp.CallToolResult, any, error) {
 	data := make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)
 	if resp != nil && resp.Data != nil {
 		data = resp.Data
 	}
-	out := IPCreateOut{Data: data}
-	return jsonResult(out), out
+	return applianceFence.Result(IPCreateOut{Data: data})
 }
 
 // allocateFreeIP adds the first free address of in.Subnet. When the appliance
@@ -346,16 +359,18 @@ func ipCreated(resp *sdsclient.IpamAddressAddSuccess) (*mcp.CallToolResult, IPCr
 // the refused one is then taken, most likely by a concurrent caller. A failed
 // re-lookup or an unchanged address returns the original add error. Every
 // candidate passes the protected-subnet guard right before its add.
-func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, in *IPCreateInput, input *sdsclient.IpamAddressAddInput) (*mcp.CallToolResult, IPCreateOut) {
-	emptyOut := IPCreateOut{Data: make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)}
+func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails, in *IPCreateInput, input *sdsclient.IpamAddressAddInput) (*mcp.CallToolResult, any, error) {
 	candidate, err := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
 	if err != nil {
-		return errorResult("%v", err), emptyOut
+		if fe, ok := errors.AsType[*freeLookupError](err); ok {
+			return apiErrorResultIn("finding free IP in subnet "+fe.subnet, fe.err, fe.resp), nil, nil
+		}
+		return errorResult("%v", err), nil, nil
 	}
 	for attempt := 1; ; attempt++ {
 		ip := candidate.String()
 		if err := g.CheckProtectedSubnet(ip); err != nil {
-			return errorResult("%v", err), emptyOut
+			return errorResult("%v", err), nil, nil
 		}
 		input.AddressHostaddr = &ip
 		resp, httpResp, addErr := addIPAddress(ctx, client, logger, input, attempt)
@@ -363,67 +378,61 @@ func allocateFreeIP(ctx context.Context, client *services.APIClientWrapper, logg
 			return ipCreated(resp)
 		}
 		if attempt == maxFreeIPAttempts || !refusedByAppliance(httpResp) {
-			return apiErrorResult(addErr, httpResp), emptyOut
+			return apiErrorResult(addErr, httpResp), nil, nil
 		}
 		next, lookupErr := findFirstFreeIP(ctx, client, in.Space, in.Subnet, logger)
 		if lookupErr != nil {
 			logger.Error("free address lookup before retry failed", "tool", "solidserver_ip_create", "attempt", attempt, "error", lookupErr)
-			return apiErrorResult(addErr, httpResp), emptyOut
+			return apiErrorResult(addErr, httpResp), nil, nil
 		}
 		if next == candidate {
-			return apiErrorResult(addErr, httpResp), emptyOut
+			return apiErrorResult(addErr, httpResp), nil, nil
 		}
 		logger.Info("free address was taken, retrying with the next one", "taken", ip, "next", next.String(), "space", in.Space)
 		candidate = next
 	}
 }
 
-func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, IPCreateInput) (*mcp.CallToolResult, IPCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in IPCreateInput) (*mcp.CallToolResult, IPCreateOut, error) {
-		emptyOut := IPCreateOut{Data: make([]sdsclient.DataInnerIpamAddressAddSuccess, 0)}
-
+func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in IPCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := checkIPCreateGuardrails(g, in.Space, in.Subnet, in.Hostaddr); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := validateIPCreateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		input := buildIPAddressAddInput(&in)
 		if in.Hostaddr == "" {
-			res, out := allocateFreeIP(ctx, client, logger, g, &in, &input)
-			return res, out, nil
+			return allocateFreeIP(ctx, client, logger, g, &in, &input)
 		}
 
 		resp, httpResp, err := addIPAddress(ctx, client, logger, &input, 1)
 		if err != nil {
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
-		res, out := ipCreated(resp)
-		return res, out, nil
+		return ipCreated(resp)
 	}
 }
 
-func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, IPDeleteInput) (*mcp.CallToolResult, IPDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in IPDeleteInput) (*mcp.CallToolResult, IPDeleteOut, error) {
-		emptyOut := IPDeleteOut{Data: make([]sdsclient.DataInnerIpamAddressDeleteSuccess, 0)}
-
+func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in IPDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSubnet(in.IPAddress); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Space, "space"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateIP(in.IPAddress, "ip_address"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting IP address", "ip", in.IPAddress, "space", in.Space)
@@ -436,7 +445,7 @@ func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_ip_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamAddressDeleteSuccess
@@ -445,8 +454,7 @@ func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		} else {
 			data = make([]sdsclient.DataInnerIpamAddressDeleteSuccess, 0)
 		}
-		out := IPDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(IPDeleteOut{Data: data})
 	}
 }
 
@@ -538,18 +546,16 @@ func buildIPAddressEditInput(in *IPUpdateInput) sdsclient.IpamAddressEditInput {
 	return input
 }
 
-func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, IPUpdateInput) (*mcp.CallToolResult, IPUpdateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in IPUpdateInput) (*mcp.CallToolResult, IPUpdateOut, error) {
-		emptyOut := IPUpdateOut{Data: make([]sdsclient.DataInnerIpamAddressEditSuccess, 0)}
-
+func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPUpdateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in IPUpdateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 		if err := validateIPUpdateInput(&in); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		// The tool takes only the numeric address_id, so a protected-subnet or
@@ -558,7 +564,7 @@ func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		// edit cannot slip past a guardrail a create or delete would hit.
 		if guardrailsNeedAddressLookup(g) {
 			if res := applyIPUpdateProtections(ctx, client, logger, g, in.AddressID); res != nil {
-				return res, emptyOut, nil
+				return res, nil, nil
 			}
 		}
 
@@ -571,7 +577,7 @@ func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_ip_update", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerIpamAddressEditSuccess
@@ -580,19 +586,17 @@ func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 		} else {
 			data = make([]sdsclient.DataInnerIpamAddressEditSuccess, 0)
 		}
-		out := IPUpdateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(IPUpdateOut{Data: data})
 	}
 }
 
-func ipFindFreeHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, IPFindFreeInput) (*mcp.CallToolResult, IPFindFreeOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in IPFindFreeInput) (*mcp.CallToolResult, IPFindFreeOut, error) {
-		emptyOut := IPFindFreeOut{Data: make([]sdsclient.DataInnerIpamAddressData, 0)}
+func ipFindFreeHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[IPFindFreeInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in IPFindFreeInput) (*mcp.CallToolResult, any, error) {
 		if err := ValidateRequiredString(in.Space, "space"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := validateFreeLookupSubnet(in.Subnet); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		limit := in.Limit
@@ -620,11 +624,10 @@ func ipFindFreeHandler(client *services.APIClientWrapper, logger *slog.Logger) f
 }
 
 //nolint:dupl // similar list logic across modules
-func ipListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, IPListInput) (*mcp.CallToolResult, IPListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in IPListInput) (*mcp.CallToolResult, IPListOut, error) {
-		emptyOut := IPListOut{Data: make([]sdsclient.DataInnerIpamAddressData, 0), Limit: clampLimit(in.Limit), Offset: in.Offset}
+func ipListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[IPListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in IPListInput) (*mcp.CallToolResult, any, error) {
 		if err := ValidateRequiredString(in.Space, "space"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		opts := ListOptions{Where: in.Where, Limit: in.Limit, Offset: in.Offset}

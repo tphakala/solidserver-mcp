@@ -17,14 +17,14 @@ var vlanDomainColumn = sdsColumn[sdsclient.DataInnerVlanVlanData]("DomainName")
 // VLAN Input Structs
 type VlanDomainListInput struct {
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
 type VlanListInput struct {
 	Domain string `json:"domain,omitempty" jsonschema:"The name of the VLAN domain."`
 	Where  string `json:"where,omitempty" jsonschema:"SQL-like where clause for filtering (e.g., \"vlan_name LIKE 'guest%'\")."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50)."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 50). If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
@@ -140,19 +140,17 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 	}, vlanDomainDeleteHandler(client, logger, g))
 }
 
-func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, VlanDomainCreateInput) (*mcp.CallToolResult, VlanDomainCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainCreateInput) (*mcp.CallToolResult, VlanDomainCreateOut, error) {
-		emptyOut := VlanDomainCreateOut{Data: make([]sdsclient.DataInnerVlanDomainAddSuccess, 0)}
-
+func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDomainCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateOptionalString(in.Description, "description"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating VLAN domain", "name", in.Name)
@@ -167,7 +165,7 @@ func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Log
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_vlan_domain_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerVlanDomainAddSuccess
@@ -176,21 +174,18 @@ func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Log
 		} else {
 			data = make([]sdsclient.DataInnerVlanDomainAddSuccess, 0)
 		}
-		out := VlanDomainCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(VlanDomainCreateOut{Data: data})
 	}
 }
 
-func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, VlanDomainDeleteInput) (*mcp.CallToolResult, VlanDomainDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainDeleteInput) (*mcp.CallToolResult, VlanDomainDeleteOut, error) {
-		emptyOut := VlanDomainDeleteOut{Data: make([]sdsclient.DataInnerVlanDomainDeleteSuccess, 0)}
-
+func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDomainDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting VLAN domain", "name", in.Name)
@@ -201,7 +196,7 @@ func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Log
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_vlan_domain_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerVlanDomainDeleteSuccess
@@ -210,13 +205,12 @@ func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Log
 		} else {
 			data = make([]sdsclient.DataInnerVlanDomainDeleteSuccess, 0)
 		}
-		out := VlanDomainDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(VlanDomainDeleteOut{Data: data})
 	}
 }
 
-func vlanDomainListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, VlanDomainListInput) (*mcp.CallToolResult, VlanDomainListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainListInput) (*mcp.CallToolResult, VlanDomainListOut, error) {
+func vlanDomainListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanDomainListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainListInput) (*mcp.CallToolResult, any, error) {
 		opts := ListOptions(in)
 		return commonListHandler(ctx, opts, logger, "solidserver_vlan_domain_list",
 			func(c context.Context, where string, limit, offset int32) ([]sdsclient.DataInnerVlanDomainData, *http.Response, error) {
@@ -237,11 +231,10 @@ func vlanDomainListHandler(client *services.APIClientWrapper, logger *slog.Logge
 	}
 }
 
-func vlanListHandler(client *services.APIClientWrapper, logger *slog.Logger) func(context.Context, *mcp.CallToolRequest, VlanListInput) (*mcp.CallToolResult, VlanListOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanListInput) (*mcp.CallToolResult, VlanListOut, error) {
-		emptyOut := VlanListOut{Data: make([]sdsclient.DataInnerVlanVlanData, 0), Limit: clampLimit(in.Limit), Offset: in.Offset}
+func vlanListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanListInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanListInput) (*mcp.CallToolResult, any, error) {
 		if err := ValidateOptionalString(in.Domain, "domain"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		opts := ListOptions{Where: in.Where, Limit: in.Limit, Offset: in.Offset}
@@ -269,22 +262,20 @@ func vlanListHandler(client *services.APIClientWrapper, logger *slog.Logger) fun
 	}
 }
 
-func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, VlanCreateInput) (*mcp.CallToolResult, VlanCreateOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanCreateInput) (*mcp.CallToolResult, VlanCreateOut, error) {
-		emptyOut := VlanCreateOut{Data: make([]sdsclient.DataInnerVlanVlanAddSuccess, 0)}
-
+func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanCreateInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanCreateInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Domain, "domain"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateVlanID(in.VlanID); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("creating VLAN", "name", in.Name, "vlan_id", in.VlanID, "domain", in.Domain)
@@ -300,7 +291,7 @@ func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_vlan_create", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerVlanVlanAddSuccess
@@ -309,24 +300,21 @@ func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g
 		} else {
 			data = make([]sdsclient.DataInnerVlanVlanAddSuccess, 0)
 		}
-		out := VlanCreateOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(VlanCreateOut{Data: data})
 	}
 }
 
-func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) func(context.Context, *mcp.CallToolRequest, VlanDeleteInput) (*mcp.CallToolResult, VlanDeleteOut, error) {
-	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDeleteInput) (*mcp.CallToolResult, VlanDeleteOut, error) {
-		emptyOut := VlanDeleteOut{Data: make([]sdsclient.DataInnerVlanVlanDeleteSuccess, 0)}
-
+func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDeleteInput, any] {
+	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDeleteInput) (*mcp.CallToolResult, any, error) {
 		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), emptyOut, nil
+			return errorResult("%v", err), nil, nil
 		}
 
 		if err := ValidateRequiredString(in.Domain, "domain"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
-			return validationErrorResult(err, emptyOut)
+			return validationErrorResult(err), nil, nil
 		}
 
 		logger.Info("deleting VLAN", "name", in.Name, "domain", in.Domain)
@@ -339,7 +327,7 @@ func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g
 		closeBody(httpResp)
 		if err != nil {
 			logger.Error("API error", "tool", "solidserver_vlan_delete", "error", err)
-			return apiErrorResult(err, httpResp), emptyOut, nil
+			return apiErrorResult(err, httpResp), nil, nil
 		}
 
 		var data []sdsclient.DataInnerVlanVlanDeleteSuccess
@@ -348,7 +336,6 @@ func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g
 		} else {
 			data = make([]sdsclient.DataInnerVlanVlanDeleteSuccess, 0)
 		}
-		out := VlanDeleteOut{Data: data}
-		return jsonResult(out), out, nil
+		return applianceFence.Result(VlanDeleteOut{Data: data})
 	}
 }
