@@ -8,6 +8,7 @@ import (
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -68,9 +69,9 @@ type VlanDomainDeleteOut struct {
 	Data []sdsclient.DataInnerVlanDomainDeleteSuccess `json:"data" jsonschema:"Deleted VLAN domain response records."`
 }
 
-// RegisterVlanTools registers VLAN management tools.
-func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	mcp.AddTool(s, &mcp.Tool{
+// registerVlanTools registers VLAN management tools.
+func registerVlanTools(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger) {
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_vlan_domain_list",
 		Title:       "List VLAN domains",
 		Annotations: readOnlyTool("List VLAN domains"),
@@ -82,7 +83,7 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"domain records as JSON.",
 	}, vlanDomainListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_vlan_list",
 		Title:       "List VLANs",
 		Annotations: readOnlyTool("List VLANs"),
@@ -94,7 +95,7 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"return the same VLAN ID more than once. Returns the matching VLAN records as JSON.",
 	}, vlanListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_vlan_create",
 		Title:       "Create a VLAN",
 		Annotations: additiveTool("Create a VLAN"),
@@ -103,9 +104,9 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"solidserver_vlan_list first, because re-running this with an ID that is already in use " +
 			"fails rather than updating the existing VLAN. Changes appliance state and is undone " +
 			"only by solidserver_vlan_delete. Returns the created VLAN record as JSON.",
-	}, vlanCreateHandler(client, logger, g))
+	}, vlanCreateHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_vlan_delete",
 		Title:       "Delete a VLAN",
 		Annotations: destructiveTool("Delete a VLAN"),
@@ -114,9 +115,9 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"recreated with solidserver_vlan_create, which will not restore anything that referenced " +
 			"it. Confirm the exact name with solidserver_vlan_list first, since deleting the wrong " +
 			"VLAN can black-hole traffic on the segment. Returns a confirmation message.",
-	}, vlanDeleteHandler(client, logger, g))
+	}, vlanDeleteHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_vlan_domain_create",
 		Title:       "Create a VLAN domain",
 		Annotations: additiveTool("Create a VLAN domain"),
@@ -126,9 +127,9 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"A new domain starts empty; add VLANs to it with solidserver_vlan_create afterwards. " +
 			"Changes appliance state and is undone only by solidserver_vlan_domain_delete. Returns the " +
 			"created domain as JSON.",
-	}, vlanDomainCreateHandler(client, logger, g))
+	}, vlanDomainCreateHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_vlan_domain_delete",
 		Title:       "Delete a VLAN domain",
 		Annotations: destructiveTool("Delete a VLAN domain"),
@@ -137,15 +138,11 @@ func RegisterVlanTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"with solidserver_vlan_list first. Recreating the domain with " +
 			"solidserver_vlan_domain_create restores none of the VLANs that were in it. Returns a " +
 			"confirmation message.",
-	}, vlanDomainDeleteHandler(client, logger, g))
+	}, vlanDomainDeleteHandler(client, logger))
 }
 
-func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDomainCreateInput, any] {
+func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanDomainCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -178,12 +175,8 @@ func vlanDomainCreateHandler(client *services.APIClientWrapper, logger *slog.Log
 	}
 }
 
-func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDomainDeleteInput, any] {
+func vlanDomainDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanDomainDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDomainDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Name, "name"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -262,12 +255,8 @@ func vlanListHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp
 	}
 }
 
-func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanCreateInput, any] {
+func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Domain, "domain"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -304,12 +293,8 @@ func vlanCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g
 	}
 }
 
-func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[VlanDeleteInput, any] {
+func vlanDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[VlanDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in VlanDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Domain, "domain"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}

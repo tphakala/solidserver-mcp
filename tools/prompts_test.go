@@ -2,18 +2,20 @@ package tools
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 )
 
-// connectPrompts registers the prompts on a server and returns a connected
-// client session. Prompts are pure, so no appliance client is needed.
+// connectPrompts serves the prompts of a full-access catalog and returns a
+// connected client session. Prompts are pure, so no appliance client is needed.
 func connectPrompts(t *testing.T) *mcp.ClientSession {
 	t.Helper()
-	return connectServer(t, func(s *mcp.Server) { RegisterPrompts(s, testLogger()) })
+	return connectCatalog(t, &CatalogOptions{Access: policy.AccessFull})
 }
 
 // promptText concatenates the text of every message in a prompt result.
@@ -223,11 +225,52 @@ func TestPromptMissingRequiredArg(t *testing.T) {
 	}
 }
 
+// checkPromptRefs renders one prompt and checks the tools its text names: each
+// must be a registered tool and be in the prompt's gate list, and with wantAll
+// every gated tool must be named.
+func checkPromptRefs(t *testing.T, cs *mcp.ClientSession, name string, args map[string]string, gate []string, wantAll bool) {
+	t.Helper()
+	res, err := cs.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("GetPrompt(%s): %v", name, err)
+	}
+	refs := toolRefRegexp.FindAllString(promptText(t, res), -1)
+	if len(refs) == 0 {
+		t.Errorf("prompt %q references no tools", name)
+	}
+	named := make(map[string]bool)
+	for _, ref := range refs {
+		if _, ok := expectedTools[ref]; !ok {
+			t.Errorf("prompt %q references unknown tool %q", name, ref)
+		}
+		if !slices.Contains(gate, ref) {
+			t.Errorf("prompt %q names %q, which is not in its gate list", name, ref)
+		}
+		named[ref] = true
+	}
+	if !wantAll {
+		return
+	}
+	for _, gated := range gate {
+		if !named[gated] {
+			t.Errorf("prompt %q is gated on %q but its text never names it", name, gated)
+		}
+	}
+}
+
 // TestPromptMessagesReferenceRealTools keeps prompts honest: every solidserver_*
 // tool a prompt names must be a tool this server actually registers, so a
-// renamed or removed tool cannot leave a prompt pointing at a phantom.
+// renamed or removed tool cannot leave a prompt pointing at a phantom. It also
+// pins the gate list: with every argument the tools a prompt's text names are
+// exactly the tools the catalog gates the prompt on, and with the minimal
+// arguments they are a subset, so a prompt edit that names a new tool without
+// gating on it fails here.
 func TestPromptMessagesReferenceRealTools(t *testing.T) {
 	cs := connectPrompts(t)
+	gates := make(map[string][]string)
+	for _, e := range promptEntries(testLogger()) {
+		gates[e.prompt.Name] = e.tools
+	}
 	fullArgs := map[string]map[string]string{
 		promptProvisionHost: {
 			"space": "corp", "subnet": "192.0.2.0/24", "hostname": "web01", "zone": "example.com",
@@ -254,27 +297,10 @@ func TestPromptMessagesReferenceRealTools(t *testing.T) {
 		},
 	}
 
-	checkPromptRefs := func(name string, args map[string]string) {
-		res, err := cs.GetPrompt(t.Context(), &mcp.GetPromptParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatalf("GetPrompt(%s): %v", name, err)
-		}
-		text := promptText(t, res)
-		refs := toolRefRegexp.FindAllString(text, -1)
-		if len(refs) == 0 {
-			t.Errorf("prompt %q references no tools", name)
-		}
-		for _, ref := range refs {
-			if _, ok := expectedTools[ref]; !ok {
-				t.Errorf("prompt %q references unknown tool %q", name, ref)
-			}
-		}
-	}
-
 	for name, args := range fullArgs {
-		checkPromptRefs(name, args)
+		checkPromptRefs(t, cs, name, args, gates[name], true)
 	}
 	for name, args := range minimalArgs {
-		checkPromptRefs(name, args)
+		checkPromptRefs(t, cs, name, args, gates[name], false)
 	}
 }

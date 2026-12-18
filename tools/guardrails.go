@@ -1,26 +1,16 @@
 package tools
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 )
 
-// Guardrails configures read-only restrictions and protected object rules.
+// Guardrails configures the protected object rules.
 type Guardrails struct {
-	ReadOnly         bool
 	ProtectedSpaces  []string
 	ProtectedZones   []string
 	ProtectedSubnets []string
-}
-
-// CheckReadOnly returns an error if the server is in read-only mode.
-func (g *Guardrails) CheckReadOnly() error {
-	if g != nil && g.ReadOnly {
-		return errors.New("server is in read-only mode: mutating operations are disabled")
-	}
-	return nil
 }
 
 // CheckProtectedSpace returns an error if space matches any protected space.

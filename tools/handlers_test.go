@@ -239,17 +239,41 @@ func fakeCalled(fake *fakeAppliance, path string) bool {
 	return false
 }
 
-// connectServer registers a caller-supplied set on an in-memory MCP server and
-// returns a connected client session. It is the single place the NewServer +
-// NewInMemoryTransports + server/client Connect + Cleanup wiring lives, shared
-// by the resources, prompts, and quality tests so those three call sites could
-// not drift.
-func connectServer(t *testing.T, register func(s *mcp.Server)) *mcp.ClientSession {
+// newTestCatalog builds a catalog from o and fails the test when it is
+// invalid. A zero Logger becomes a discard logger.
+func newTestCatalog(t *testing.T, o *CatalogOptions) *Catalog {
+	t.Helper()
+	if o.Logger == nil {
+		o.Logger = testLogger()
+	}
+	c, err := NewCatalog(o)
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	return c
+}
+
+// connectCatalog builds a catalog from o, equips an in-memory MCP server the
+// way the production constructor does (instructions, schema cache, Install) and
+// returns a connected client session. It is the single place the catalog
+// install, NewInMemoryTransports and Connect wiring lives, shared by the tool,
+// resource, prompt and quality tests so those call sites could not drift.
+func connectCatalog(t *testing.T, o *CatalogOptions) *mcp.ClientSession {
+	t.Helper()
+	cs, _ := connectCatalogWith(t, o)
+	return cs
+}
+
+// connectCatalogWith is connectCatalog that also returns the catalog.
+func connectCatalogWith(t *testing.T, o *CatalogOptions) (*mcp.ClientSession, *Catalog) {
 	t.Helper()
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "solidserver-mcp", Version: "test"}, nil)
-	server.AddReceivingMiddleware(Fence().Middleware())
-	register(server)
+	c := newTestCatalog(t, o)
+	server := mcp.NewServer(
+		&mcp.Implementation{Name: "solidserver-mcp", Version: "test"},
+		&mcp.ServerOptions{Instructions: c.Instructions(), SchemaCache: c.SchemaCache()},
+	)
+	c.Install(server)
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ctx := t.Context()
@@ -267,7 +291,7 @@ func connectServer(t *testing.T, register func(s *mcp.Server)) *mcp.ClientSessio
 	}
 	t.Cleanup(func() { _ = clientSession.Close() })
 
-	return clientSession
+	return clientSession, c
 }
 
 // wireCode returns the JSON-RPC error code a client session received. It fails
@@ -315,11 +339,11 @@ func handlerCases() []handlerCase {
 			return res, out, err
 		}},
 		{"vlan_create", "/api/v2.0/vlan/vlan/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := vlanCreateHandler(c, l, nil)(ctx, nil, VlanCreateInput{Domain: testVlanDom, VlanID: 10, Name: "guest"})
+			res, out, err := vlanCreateHandler(c, l)(ctx, nil, VlanCreateInput{Domain: testVlanDom, VlanID: 10, Name: "guest"})
 			return res, out, err
 		}},
 		{"vlan_delete", "/api/v2.0/vlan/vlan/delete", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := vlanDeleteHandler(c, l, nil)(ctx, nil, VlanDeleteInput{Domain: testVlanDom, Name: "guest"})
+			res, out, err := vlanDeleteHandler(c, l)(ctx, nil, VlanDeleteInput{Domain: testVlanDom, Name: "guest"})
 			return res, out, err
 		}},
 		{"dns_record_create", "/api/v2.0/dns/rr/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
@@ -419,11 +443,11 @@ func handlerCases() []handlerCase {
 			return res, out, err
 		}},
 		{"vlan_domain_create", "/api/v2.0/vlan/domain/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := vlanDomainCreateHandler(c, l, nil)(ctx, nil, VlanDomainCreateInput{Name: testVlanDom})
+			res, out, err := vlanDomainCreateHandler(c, l)(ctx, nil, VlanDomainCreateInput{Name: testVlanDom})
 			return res, out, err
 		}},
 		{"vlan_domain_delete", "/api/v2.0/vlan/domain/delete", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := vlanDomainDeleteHandler(c, l, nil)(ctx, nil, VlanDomainDeleteInput{Name: testVlanDom})
+			res, out, err := vlanDomainDeleteHandler(c, l)(ctx, nil, VlanDomainDeleteInput{Name: testVlanDom})
 			return res, out, err
 		}},
 		{"dhcp_scope_create", "/api/v2.0/dhcp/scope/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
@@ -451,7 +475,7 @@ func handlerCases() []handlerCase {
 			return res, out, err
 		}},
 		{"dhcp_shared_network_create", "/api/v2.0/dhcp/sharednetwork/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := dhcpSharedNetworkCreateHandler(c, l, nil)(ctx, nil, DhcpSharedNetworkCreateInput{Server: "dhcp1", Name: "campus"})
+			res, out, err := dhcpSharedNetworkCreateHandler(c, l)(ctx, nil, DhcpSharedNetworkCreateInput{Server: "dhcp1", Name: "campus"})
 			return res, out, err
 		}},
 		{"dhcp_shared_network_delete", "/api/v2.0/dhcp/sharednetwork/delete", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
@@ -463,7 +487,7 @@ func handlerCases() []handlerCase {
 			return res, out, err
 		}},
 		{"dhcp_group_create", "/api/v2.0/dhcp/group/add", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
-			res, out, err := dhcpGroupCreateHandler(c, l, nil)(ctx, nil, DhcpGroupCreateInput{Server: "dhcp1", Name: "printers"})
+			res, out, err := dhcpGroupCreateHandler(c, l)(ctx, nil, DhcpGroupCreateInput{Server: "dhcp1", Name: "printers"})
 			return res, out, err
 		}},
 		{"dhcp_group_delete", "/api/v2.0/dhcp/group/delete", func(ctx context.Context, c *services.APIClientWrapper) (*mcp.CallToolResult, any, error) {
@@ -1015,7 +1039,7 @@ func TestHandlerInputValidationRejectsLocally(t *testing.T) {
 		{
 			name: "vlan_create invalid vlan id",
 			invoke: func() (*mcp.CallToolResult, any, error) {
-				res, out, err := vlanCreateHandler(client, l, nil)(t.Context(), nil, VlanCreateInput{Domain: testVlanDom, VlanID: 5000, Name: "guest"})
+				res, out, err := vlanCreateHandler(client, l)(t.Context(), nil, VlanCreateInput{Domain: testVlanDom, VlanID: 5000, Name: "guest"})
 				return res, out, err
 			},
 			wantMsg: "vlan_id must be between 1 and 4094",

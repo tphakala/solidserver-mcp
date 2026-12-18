@@ -11,6 +11,7 @@ import (
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -100,9 +101,9 @@ type SpaceDeleteOut struct {
 	Data []sdsclient.DataInnerIpamSpaceDeleteSuccess `json:"data" jsonschema:"Deleted space response records."`
 }
 
-// RegisterSubnetTools registers subnet and space management tools.
-func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	mcp.AddTool(s, &mcp.Tool{
+// registerSubnetTools registers subnet and space management tools.
+func registerSubnetTools(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_subnet_list",
 		Title:       "List subnets",
 		Annotations: readOnlyTool("List subnets"),
@@ -113,7 +114,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"utilisation. Returns the matching subnets as JSON.",
 	}, subnetListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_subnet_info",
 		Title:       "Get subnet details",
 		Annotations: readOnlyTool("Get subnet details"),
@@ -125,7 +126,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"subnet itself. Returns the subnet record as JSON.",
 	}, subnetInfoHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_subnet_create",
 		Title:       "Create a subnet",
 		Annotations: additiveTool("Create a subnet"),
@@ -136,7 +137,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"subnet as JSON.",
 	}, subnetCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_subnet_delete",
 		Title:       "Delete a subnet",
 		Annotations: destructiveTool("Delete a subnet"),
@@ -147,7 +148,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"confirmation message.",
 	}, subnetDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_subnet_update",
 		Title:       "Update a subnet",
 		Annotations: additiveTool("Update a subnet"),
@@ -160,7 +161,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"Returns the updated subnet as JSON.",
 	}, subnetUpdateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_space_list",
 		Title:       "List IPAM spaces",
 		Annotations: readOnlyTool("List IPAM spaces"),
@@ -171,7 +172,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"space. Returns the space records as JSON.",
 	}, spaceListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_space_create",
 		Title:       "Create an IPAM space",
 		Annotations: additiveTool("Create an IPAM space"),
@@ -183,7 +184,7 @@ func RegisterSubnetTools(s *mcp.Server, client *services.APIClientWrapper, logge
 			"created space as JSON.",
 	}, spaceCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_space_delete",
 		Title:       "Delete an IPAM space",
 		Annotations: destructiveTool("Delete an IPAM space"),
@@ -361,9 +362,6 @@ func subnetInfoHandler(client *services.APIClientWrapper, logger *slog.Logger) m
 }
 
 func checkSubnetCreateGuardrails(g *Guardrails, in *SubnetCreateInput) error {
-	if err := g.CheckReadOnly(); err != nil {
-		return err
-	}
 	if err := g.CheckProtectedSpace(in.Space); err != nil {
 		return err
 	}
@@ -422,9 +420,6 @@ func subnetCreateHandler(client *services.APIClientWrapper, logger *slog.Logger,
 
 func subnetDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -578,9 +573,6 @@ func applySubnetUpdateProtections(ctx context.Context, client *services.APIClien
 
 func subnetUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SubnetUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SubnetUpdateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -693,9 +685,6 @@ func applySubnetDeleteExtentProtection(ctx context.Context, client *services.API
 
 func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -734,9 +723,6 @@ func spaceCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, 
 
 func spaceDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[SpaceDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in SpaceDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Name); err != nil {
 			return errorResult("%v", err), nil, nil
 		}

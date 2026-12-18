@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 )
 
 // connectVlanTools registers only the VLAN tools against a fake appliance and
@@ -17,7 +18,7 @@ import (
 func connectVlanTools(t *testing.T, status int, body string) (*mcp.ClientSession, *fakeAppliance) {
 	t.Helper()
 	client, fake := newFakeAppliance(t, status, body)
-	cs := connectServer(t, func(s *mcp.Server) { RegisterVlanTools(s, client, testLogger(), nil) })
+	cs := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, Toolsets: []string{"vlan"}, Client: client})
 	return cs, fake
 }
 
@@ -142,7 +143,7 @@ func TestFenceContractOverSession(t *testing.T) {
 	client, fake := newFakeAppliance(t, http.StatusOK, `{"data":[{"zone_name":"example.com"}]}`)
 	fake.setResponse("/api/v2.0/dns/rr/delete", http.StatusInternalServerError,
 		`{"errno":"500","errmsg":"`+injected+`"}`)
-	cs := connectServer(t, func(s *mcp.Server) { RegisterDNSTools(s, client, testLogger(), g) })
+	cs := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, Toolsets: []string{"dns"}, Guardrails: g, Client: client})
 	call := func(name, args string) *mcp.CallToolResult { return callTool(t, cs, name, args) }
 
 	t.Run("success is fenced JSON without a structured copy", func(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tphakala/ruori/policy"
 )
 
 const (
@@ -41,6 +43,9 @@ const (
 	envTokenSecretFile  = "SOLIDSERVER_TOKEN_SECRET_FILE"
 	envSSLVerify        = "SOLIDSERVER_SSL_VERIFY"
 	envReadOnly         = "SOLIDSERVER_READ_ONLY"
+	envAccess           = "SOLIDSERVER_ACCESS"
+	envToolsets         = "SOLIDSERVER_TOOLSETS"
+	envDisabledTools    = "SOLIDSERVER_DISABLED_TOOLS"
 	envProtectedSpaces  = "SOLIDSERVER_PROTECTED_SPACES"
 	envProtectedZones   = "SOLIDSERVER_PROTECTED_ZONES"
 	envProtectedSubnets = "SOLIDSERVER_PROTECTED_SUBNETS"
@@ -62,7 +67,9 @@ type Config struct {
 	TokenID          string
 	TokenSecret      string
 	SSLVerify        bool
-	ReadOnly         bool
+	Access           policy.Access
+	Toolsets         []string
+	DisabledTools    []string
 	ProtectedSpaces  []string
 	ProtectedZones   []string
 	ProtectedSubnets []string
@@ -172,14 +179,6 @@ func parseBools(cfg *Config) error {
 		cfg.SSLVerify = verify
 	}
 
-	if readOnlyStr := os.Getenv(envReadOnly); readOnlyStr != "" {
-		ro, err := strconv.ParseBool(readOnlyStr)
-		if err != nil {
-			return fmt.Errorf("invalid %s %q: expected a boolean", envReadOnly, readOnlyStr)
-		}
-		cfg.ReadOnly = ro
-	}
-
 	if redactStr := os.Getenv(envLogRedactPII); redactStr != "" {
 		redact, err := strconv.ParseBool(redactStr)
 		if err != nil {
@@ -187,6 +186,80 @@ func parseBools(cfg *Config) error {
 		}
 		cfg.LogRedactPII = redact
 	}
+	return nil
+}
+
+// parseAccess resolves the access level from SOLIDSERVER_ACCESS and the
+// SOLIDSERVER_READ_ONLY alias. Unset means full so an existing deployment keeps
+// every tool; an explicit READ_ONLY=false is not the same as unset, so it
+// conflicts with ACCESS=read instead of being ignored.
+func parseAccess(cfg *Config) error {
+	var level policy.Access
+	if accessStr := os.Getenv(envAccess); accessStr != "" {
+		parsed, err := policy.ParseAccess(accessStr)
+		if err != nil {
+			return fmt.Errorf("invalid %s %q: expected read, write or full", envAccess, accessStr)
+		}
+		level = parsed
+	}
+
+	var readOnly *bool
+	if readOnlyStr := os.Getenv(envReadOnly); readOnlyStr != "" {
+		ro, err := strconv.ParseBool(readOnlyStr)
+		if err != nil {
+			return fmt.Errorf("invalid %s %q: expected a boolean", envReadOnly, readOnlyStr)
+		}
+		readOnly = &ro
+	}
+
+	resolved, err := policy.ResolveAccess(level, readOnly, policy.AccessFull)
+	if err != nil {
+		return fmt.Errorf("%s and %s conflict: %w", envAccess, envReadOnly, err)
+	}
+	cfg.Access = resolved
+	return nil
+}
+
+// parseStrictList splits a comma-separated list variable. An unset or empty
+// value gives nil. Unlike parseCommaList an empty entry ("a,,b", a trailing
+// comma) is an error: the variables it serves narrow what the server exposes,
+// and silently skipping a stray entry would hide a typo.
+func parseStrictList(env string) ([]string, error) {
+	val := os.Getenv(env)
+	if strings.TrimSpace(val) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(val, ",")
+	res := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return nil, fmt.Errorf("invalid %s %q: empty entry", env, val)
+		}
+		res = append(res, trimmed)
+	}
+	return res, nil
+}
+
+// parseToolPolicy reads the toolset selection and the disabled tool names.
+// Toolset names are lower-cased because ruori toolset names are lower case;
+// tool names are kept as given. Unknown names are not checked here: the catalog
+// build reports them at startup.
+func parseToolPolicy(cfg *Config) error {
+	toolsets, err := parseStrictList(envToolsets)
+	if err != nil {
+		return err
+	}
+	for i, name := range toolsets {
+		toolsets[i] = strings.ToLower(name)
+	}
+	cfg.Toolsets = toolsets
+
+	disabled, err := parseStrictList(envDisabledTools)
+	if err != nil {
+		return err
+	}
+	cfg.DisabledTools = disabled
 	return nil
 }
 
@@ -284,6 +357,12 @@ func LoadConfig() (Config, error) {
 	}
 
 	if err := parseBools(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := parseAccess(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := parseToolPolicy(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := parseResilience(&cfg); err != nil {
