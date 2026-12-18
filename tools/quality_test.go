@@ -1,11 +1,11 @@
 package tools
 
 import (
-	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -40,57 +40,65 @@ const (
 	classDestructive toolClass = "destructive"
 )
 
+// expectedTool is what the test table says about one tool: its mutation class
+// and the toolset it belongs to (empty for a tool outside every toolset).
+type expectedTool struct {
+	class   toolClass
+	toolset string
+}
+
 // expectedTools is every tool this server is expected to register, with the
-// mutation class each one belongs to. Listing them explicitly means an
-// accidentally dropped or renamed tool fails the build.
-var expectedTools = map[string]toolClass{
+// mutation class and toolset each one belongs to. Listing them explicitly means
+// an accidentally dropped or renamed tool, or one registered on the wrong
+// toolset, fails the build.
+var expectedTools = map[string]expectedTool{
 	// read-only
-	"solidserver_vlan_domain_list":         classRead,
-	"solidserver_vlan_list":                classRead,
-	"solidserver_dns_record_list":          classRead,
-	"solidserver_dns_zone_list":            classRead,
-	"solidserver_subnet_list":              classRead,
-	"solidserver_subnet_info":              classRead,
-	"solidserver_space_list":               classRead,
-	"solidserver_dhcp_server_list":         classRead,
-	"solidserver_dhcp_scope_list":          classRead,
-	"solidserver_dhcp_range_list":          classRead,
-	"solidserver_dhcp_lease_list":          classRead,
-	"solidserver_dhcp_shared_network_list": classRead,
-	"solidserver_dhcp_group_list":          classRead,
-	"solidserver_dhcp_static_list":         classRead,
-	"solidserver_ip_find_free":             classRead,
-	"solidserver_ip_list":                  classRead,
-	"solidserver_doctor":                   classRead,
+	"solidserver_vlan_domain_list":         {classRead, "vlan"},
+	"solidserver_vlan_list":                {classRead, "vlan"},
+	"solidserver_dns_record_list":          {classRead, "dns"},
+	"solidserver_dns_zone_list":            {classRead, "dns"},
+	"solidserver_subnet_list":              {classRead, "ipam"},
+	"solidserver_subnet_info":              {classRead, "ipam"},
+	"solidserver_space_list":               {classRead, "ipam"},
+	"solidserver_dhcp_server_list":         {classRead, "dhcp"},
+	"solidserver_dhcp_scope_list":          {classRead, "dhcp"},
+	"solidserver_dhcp_range_list":          {classRead, "dhcp"},
+	"solidserver_dhcp_lease_list":          {classRead, "dhcp"},
+	"solidserver_dhcp_shared_network_list": {classRead, "dhcp"},
+	"solidserver_dhcp_group_list":          {classRead, "dhcp"},
+	"solidserver_dhcp_static_list":         {classRead, "dhcp"},
+	"solidserver_ip_find_free":             {classRead, "ipam"},
+	"solidserver_ip_list":                  {classRead, "ipam"},
+	"solidserver_doctor":                   {classRead, ""},
 	// additive
-	"solidserver_vlan_create":                classAdditive,
-	"solidserver_vlan_domain_create":         classAdditive,
-	"solidserver_dns_record_create":          classAdditive,
-	"solidserver_dns_record_update":          classAdditive,
-	"solidserver_dns_zone_create":            classAdditive,
-	"solidserver_subnet_create":              classAdditive,
-	"solidserver_space_create":               classAdditive,
-	"solidserver_ip_create":                  classAdditive,
-	"solidserver_ip_update":                  classAdditive,
-	"solidserver_subnet_update":              classAdditive,
-	"solidserver_dhcp_static_add":            classAdditive,
-	"solidserver_dhcp_scope_create":          classAdditive,
-	"solidserver_dhcp_range_create":          classAdditive,
-	"solidserver_dhcp_shared_network_create": classAdditive,
-	"solidserver_dhcp_group_create":          classAdditive,
+	"solidserver_vlan_create":                {classAdditive, "vlan"},
+	"solidserver_vlan_domain_create":         {classAdditive, "vlan"},
+	"solidserver_dns_record_create":          {classAdditive, "dns"},
+	"solidserver_dns_record_update":          {classAdditive, "dns"},
+	"solidserver_dns_zone_create":            {classAdditive, "dns"},
+	"solidserver_subnet_create":              {classAdditive, "ipam"},
+	"solidserver_space_create":               {classAdditive, "ipam"},
+	"solidserver_ip_create":                  {classAdditive, "ipam"},
+	"solidserver_ip_update":                  {classAdditive, "ipam"},
+	"solidserver_subnet_update":              {classAdditive, "ipam"},
+	"solidserver_dhcp_static_add":            {classAdditive, "dhcp"},
+	"solidserver_dhcp_scope_create":          {classAdditive, "dhcp"},
+	"solidserver_dhcp_range_create":          {classAdditive, "dhcp"},
+	"solidserver_dhcp_shared_network_create": {classAdditive, "dhcp"},
+	"solidserver_dhcp_group_create":          {classAdditive, "dhcp"},
 	// destructive
-	"solidserver_vlan_delete":                classDestructive,
-	"solidserver_vlan_domain_delete":         classDestructive,
-	"solidserver_dns_record_delete":          classDestructive,
-	"solidserver_dns_zone_delete":            classDestructive,
-	"solidserver_subnet_delete":              classDestructive,
-	"solidserver_space_delete":               classDestructive,
-	"solidserver_ip_delete":                  classDestructive,
-	"solidserver_dhcp_static_delete":         classDestructive,
-	"solidserver_dhcp_scope_delete":          classDestructive,
-	"solidserver_dhcp_range_delete":          classDestructive,
-	"solidserver_dhcp_shared_network_delete": classDestructive,
-	"solidserver_dhcp_group_delete":          classDestructive,
+	"solidserver_vlan_delete":                {classDestructive, "vlan"},
+	"solidserver_vlan_domain_delete":         {classDestructive, "vlan"},
+	"solidserver_dns_record_delete":          {classDestructive, "dns"},
+	"solidserver_dns_zone_delete":            {classDestructive, "dns"},
+	"solidserver_subnet_delete":              {classDestructive, "ipam"},
+	"solidserver_space_delete":               {classDestructive, "ipam"},
+	"solidserver_ip_delete":                  {classDestructive, "ipam"},
+	"solidserver_dhcp_static_delete":         {classDestructive, "dhcp"},
+	"solidserver_dhcp_scope_delete":          {classDestructive, "dhcp"},
+	"solidserver_dhcp_range_delete":          {classDestructive, "dhcp"},
+	"solidserver_dhcp_shared_network_delete": {classDestructive, "dhcp"},
+	"solidserver_dhcp_group_delete":          {classDestructive, "dhcp"},
 }
 
 // listRegisteredTools registers every tool on a real server and reads the set
@@ -104,9 +112,7 @@ func listRegisteredTools(t *testing.T) []*mcp.Tool {
 		t.Fatalf("NewSolidServerClient: %v", err)
 	}
 
-	clientSession := connectServer(t, func(s *mcp.Server) {
-		RegisterAll(s, client, slog.New(slog.DiscardHandler))
-	})
+	clientSession := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, Client: client})
 
 	res, err := clientSession.ListTools(t.Context(), nil)
 	if err != nil {
@@ -232,7 +238,7 @@ func TestToolAnnotations(t *testing.T) {
 				t.Fatal("Annotations is nil, so readOnly/destructive intent is unstated")
 			}
 
-			assertClassHints(t, ann, expectedTools[tool.Name])
+			assertClassHints(t, ann, expectedTools[tool.Name].class)
 
 			// OpenWorldHint defaults to true, but every tool here reaches an
 			// external appliance, so state it rather than inherit it.
@@ -248,7 +254,7 @@ func TestToolAnnotations(t *testing.T) {
 // still show the description to the model.
 func TestDestructiveToolsWarnInDescription(t *testing.T) {
 	for _, tool := range listRegisteredTools(t) {
-		if expectedTools[tool.Name] != classDestructive {
+		if expectedTools[tool.Name].class != classDestructive {
 			continue
 		}
 		t.Run(tool.Name, func(t *testing.T) {

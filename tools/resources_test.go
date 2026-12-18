@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 )
 
 // lastQuery returns the query values of the most recent recorded request.
@@ -21,13 +22,13 @@ func (f *fakeAppliance) lastQuery() url.Values {
 	return f.requests[len(f.requests)-1].query
 }
 
-// connectResources registers the resources against a fake appliance and returns
-// a connected client session plus the fake, so a test asserts what a real
-// client receives and which appliance endpoint was hit.
+// connectResources serves the resources of a full-access catalog against a fake
+// appliance and returns a connected client session plus the fake, so a test
+// asserts what a real client receives and which appliance endpoint was hit.
 func connectResources(t *testing.T, status int, body string) (*mcp.ClientSession, *fakeAppliance) {
 	t.Helper()
 	client, fake := newFakeAppliance(t, status, body)
-	cs := connectServer(t, func(s *mcp.Server) { RegisterResources(s, client, testLogger()) })
+	cs := connectCatalog(t, &CatalogOptions{Access: policy.AccessFull, Client: client})
 	return cs, fake
 }
 

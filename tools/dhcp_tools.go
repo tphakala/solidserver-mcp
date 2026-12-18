@@ -14,6 +14,7 @@ import (
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -168,9 +169,9 @@ type DhcpGroupDeleteOut struct {
 	Data []sdsclient.DataInnerDhcpGroupDeleteSuccess `json:"data" jsonschema:"Deleted DHCP group response records."`
 }
 
-// RegisterDhcpTools registers DHCP management tools.
-func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	mcp.AddTool(s, &mcp.Tool{
+// registerDhcpTools registers DHCP management tools.
+func registerDhcpTools(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_server_list",
 		Title:       "List DHCP servers",
 		Annotations: readOnlyTool("List DHCP servers"),
@@ -180,7 +181,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"instead to see the scopes configured on a server. Returns the server records as JSON.",
 	}, dhcpServerListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_scope_list",
 		Title:       "List DHCP scopes",
 		Annotations: readOnlyTool("List DHCP scopes"),
@@ -191,7 +192,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"records as JSON.",
 	}, dhcpScopeListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_range_list",
 		Title:       "List DHCP ranges",
 		Annotations: readOnlyTool("List DHCP ranges"),
@@ -202,7 +203,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"the range records as JSON.",
 	}, dhcpRangeListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_lease_list",
 		Title:       "List DHCP leases",
 		Annotations: readOnlyTool("List DHCP leases"),
@@ -213,7 +214,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"IPAM allocations instead. Returns the lease records as JSON.",
 	}, dhcpLeaseListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dhcp_static_add",
 		Title:       "Add a static DHCP reservation",
 		Annotations: additiveTool("Add a static DHCP reservation"),
@@ -225,7 +226,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"undone only by solidserver_dhcp_static_delete. Returns the created reservation as JSON.",
 	}, dhcpStaticAddHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dhcp_static_delete",
 		Title:       "Delete a static DHCP reservation",
 		Annotations: destructiveTool("Delete a static DHCP reservation"),
@@ -239,7 +240,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"confirmation message.",
 	}, dhcpStaticDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dhcp_scope_create",
 		Title:       "Create a DHCP scope",
 		Annotations: additiveTool("Create a DHCP scope"),
@@ -251,7 +252,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"appliance state. Returns the created scope as JSON.",
 	}, dhcpScopeCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dhcp_range_create",
 		Title:       "Create a DHCP range",
 		Annotations: additiveTool("Create a DHCP range"),
@@ -264,7 +265,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"the created range as JSON.",
 	}, dhcpRangeCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dhcp_scope_delete",
 		Title:       "Delete a DHCP scope",
 		Annotations: destructiveTool("Delete a DHCP scope"),
@@ -277,7 +278,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"confirmation message.",
 	}, dhcpScopeDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dhcp_range_delete",
 		Title:       "Delete a DHCP range",
 		Annotations: destructiveTool("Delete a DHCP range"),
@@ -289,7 +290,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"confirmation message.",
 	}, dhcpRangeDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_shared_network_list",
 		Title:       "List DHCP shared networks",
 		Annotations: readOnlyTool("List DHCP shared networks"),
@@ -300,7 +301,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"for the individual subnets a shared network holds. Returns the shared network records as JSON.",
 	}, dhcpSharedNetworkListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dhcp_shared_network_create",
 		Title:       "Create a DHCP shared network",
 		Annotations: additiveTool("Create a DHCP shared network"),
@@ -311,9 +312,9 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"solidserver_dhcp_shared_network_list shows the shared networks already defined. Check for an " +
 			"existing one first, since a duplicate name is rejected. Changes appliance state. Returns the " +
 			"created shared network as JSON.",
-	}, dhcpSharedNetworkCreateHandler(client, logger, g))
+	}, dhcpSharedNetworkCreateHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dhcp_shared_network_delete",
 		Title:       "Delete a DHCP shared network",
 		Annotations: destructiveTool("Delete a DHCP shared network"),
@@ -325,7 +326,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"overlaps a protected subnet. Returns a confirmation message.",
 	}, dhcpSharedNetworkDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_group_list",
 		Title:       "List DHCP groups",
 		Annotations: readOnlyTool("List DHCP groups"),
@@ -335,7 +336,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"for the individual reservations a group holds. Returns the group records as JSON.",
 	}, dhcpGroupListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dhcp_group_create",
 		Title:       "Create a DHCP group",
 		Annotations: additiveTool("Create a DHCP group"),
@@ -345,9 +346,9 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"created separately with solidserver_dhcp_static_add, and solidserver_dhcp_group_list shows " +
 			"the groups already defined. Check for an existing one first, since a duplicate name is " +
 			"rejected. Changes appliance state. Returns the created group as JSON.",
-	}, dhcpGroupCreateHandler(client, logger, g))
+	}, dhcpGroupCreateHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dhcp_group_delete",
 		Title:       "Delete a DHCP group",
 		Annotations: destructiveTool("Delete a DHCP group"),
@@ -359,7 +360,7 @@ func RegisterDhcpTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"falls inside a protected subnet. Returns a confirmation message.",
 	}, dhcpGroupDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dhcp_static_list",
 		Title:       "List static DHCP reservations",
 		Annotations: readOnlyTool("List static DHCP reservations"),
@@ -472,9 +473,6 @@ func dhcpLeaseListHandler(client *services.APIClientWrapper, logger *slog.Logger
 
 func dhcpStaticAddHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticAddInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticAddInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -528,9 +526,6 @@ func dhcpScopeCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 		address := strings.TrimSpace(in.Address)
 		prefix := strings.TrimSpace(in.Prefix)
 
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSubnetCIDR(address, prefix); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -620,9 +615,6 @@ func validateDhcpRangeCreateInput(in *DhcpRangeCreateInput) error {
 
 func dhcpRangeCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		// A range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if err := g.CheckProtectedRange(in.Start, in.End); err != nil {
@@ -669,9 +661,6 @@ func dhcpScopeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logg
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpScopeDeleteInput) (*mcp.CallToolResult, any, error) {
 		address := strings.TrimSpace(in.Address)
 
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		// Cheap first pass: catches deleting a scope whose network address sits
 		// inside a protected subnet, without a lookup. The delete API identifies
 		// the scope by server + net address only (no prefix), so the scope's real
@@ -772,9 +761,6 @@ func lookupDhcpScopeExtents(ctx context.Context, client *services.APIClientWrapp
 
 func dhcpRangeDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpRangeDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpRangeDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		// The range can start outside every protected subnet yet span into one, so
 		// guard the whole [start, end] interval, not just the start address.
 		if p, ok := g.overlappingProtectedSubnet(in.Start, in.End); ok {
@@ -819,9 +805,6 @@ func validateDhcpRangeDeleteInput(in *DhcpRangeDeleteInput) error {
 
 func dhcpStaticDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpStaticDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpStaticDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSubnet(in.IP); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -922,15 +905,8 @@ func dhcpStaticListHandler(client *services.APIClientWrapper, logger *slog.Logge
 	}
 }
 
-func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpSharedNetworkCreateInput, any] {
+func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpSharedNetworkCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkCreateInput) (*mcp.CallToolResult, any, error) {
-		// A shared network is a name-identified container with no address extent,
-		// so only the read-only guard applies; there is nothing for the
-		// protected-subnet guardrails to key on.
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -965,10 +941,6 @@ func dhcpSharedNetworkCreateHandler(client *services.APIClientWrapper, logger *s
 
 func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpSharedNetworkDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpSharedNetworkDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -1006,14 +978,8 @@ func dhcpSharedNetworkDeleteHandler(client *services.APIClientWrapper, logger *s
 	}
 }
 
-func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpGroupCreateInput, any] {
+func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logger) mcp.ToolHandlerFor[DhcpGroupCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupCreateInput) (*mcp.CallToolResult, any, error) {
-		// A group is a name-identified reservation container with no address
-		// extent, so only the read-only guard applies.
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}
@@ -1048,10 +1014,6 @@ func dhcpGroupCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 
 func dhcpGroupDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DhcpGroupDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DhcpGroupDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
-
 		if err := ValidateRequiredString(in.Server, "server"); err != nil {
 			return validationErrorResult(err), nil, nil
 		}

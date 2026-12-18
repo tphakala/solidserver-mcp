@@ -119,7 +119,7 @@ for the JSON-RPC channel. For HTTP transport, set `SOLIDSERVER_TRANSPORT=http` a
   - `solidserver_dhcp_group_create`: Create a DHCP group.
   - `solidserver_dhcp_group_delete`: Delete a DHCP group (refuses when a member reservation sits inside a protected subnet).
 - **Diagnostics**:
-  - `solidserver_doctor`: Run preflight diagnostic checks against the appliance (DNS resolution, network reachability, TLS handshake, and API authentication).
+  - `solidserver_doctor`: Run preflight diagnostic checks against the appliance (DNS resolution, network reachability, TLS handshake, and API authentication). It also reports the effective access policy: access level, toolset selection, disabled and hidden tools, and the protected lists.
 
 ### Resources and prompts
 
@@ -134,13 +134,39 @@ It also ships guided **prompts** for common DDI workflows: `solidserver_provisio
 `solidserver_decommission_host`, `solidserver_audit_subnet`, and
 `solidserver_plan_vlan_subnet`.
 
-### Guardrails
+Resources and prompts follow the tool policy described below. A resource is offered
+only when the list or info tool it mirrors is exposed, and a prompt only when every
+tool its text names is exposed. That includes tools a prompt names only for some
+arguments: `solidserver_provision_host` and `solidserver_decommission_host` name DHCP
+tools only when the DHCP arguments are given, but they are hidden whenever those DHCP
+tools are hidden.
 
-Mutating tools honour a set of safety controls: a global read-only mode
-(`SOLIDSERVER_READ_ONLY`) that rejects every write, and per-object protection lists
+### Access control and guardrails
+
+Three settings decide which tools a client can see at all. `SOLIDSERVER_ACCESS` sets
+the access level: `read` exposes only tools that read, `write` adds tools that create
+or edit, and `full` (the default) adds tools that delete. `SOLIDSERVER_TOOLSETS`
+selects toolsets (`ipam`, `dns`, `dhcp`, `vlan`; the default is all of them), and
+`SOLIDSERVER_DISABLED_TOOLS` hides single tools by name. The `ipam` toolset holds the
+IP, subnet, and space tools. A tool the policy does not expose is absent from
+`tools/list`, and calling it fails as an unknown tool, on every transport.
+`solidserver_doctor` belongs to no toolset, so choosing toolsets never hides it; only
+naming it in `SOLIDSERVER_DISABLED_TOOLS` does. The server instructions, resources, and
+prompts list only what remains exposed.
+
+`SOLIDSERVER_READ_ONLY=true` is an alias for `SOLIDSERVER_ACCESS=read`. Write and
+delete tools are now absent from `tools/list` instead of listed and refused. Setting
+the two variables to values that disagree is a startup error.
+
+The tools that remain exposed also honour per-object protection lists
 (`SOLIDSERVER_PROTECTED_SPACES`, `SOLIDSERVER_PROTECTED_ZONES`,
 `SOLIDSERVER_PROTECTED_SUBNETS`) that refuse mutations against named spaces, zones,
-or subnets. See [Configuration](#configuration) for the full list.
+or subnets. On start the server logs the effective policy, and `solidserver_doctor`
+reports it. See [Configuration](#configuration) for the full list.
+
+These controls narrow what a client can attempt; they are defense in depth. The
+rights of the appliance API token remain the primary boundary, so scope the token to
+what the deployment needs.
 
 ### Output and error contract
 
@@ -167,7 +193,10 @@ The server is configured via environment variables:
 | `SOLIDSERVER_HTTP_HOST` | Host/IP to bind the HTTP server (http transport) | `127.0.0.1` |
 | `SOLIDSERVER_HTTP_PORT` | Port for HTTP transport | `8080` |
 | `SOLIDSERVER_SOCKET` | Absolute Unix socket path (unix transport) | `$XDG_RUNTIME_DIR/solidserver-mcp.sock`, else `/tmp/solidserver-mcp.sock` |
-| `SOLIDSERVER_READ_ONLY` | Reject every mutating tool when `true` | `false` |
+| `SOLIDSERVER_ACCESS` | Access level: `read`, `write`, or `full`. Defense in depth: the appliance token's rights stay the primary boundary | `full` |
+| `SOLIDSERVER_TOOLSETS` | Comma-separated toolsets to expose: `ipam`, `dns`, `dhcp`, `vlan`. `solidserver_doctor` is outside every toolset and is never hidden by this setting | all |
+| `SOLIDSERVER_DISABLED_TOOLS` | Comma-separated tool names to hide, for example `solidserver_ip_delete` | |
+| `SOLIDSERVER_READ_ONLY` | Alias for `SOLIDSERVER_ACCESS=read` when `true`; combining it with a conflicting `SOLIDSERVER_ACCESS` is a startup error | unset |
 | `SOLIDSERVER_PROTECTED_SPACES` | Comma-separated space names that refuse mutation | |
 | `SOLIDSERVER_PROTECTED_ZONES` | Comma-separated DNS zones that refuse mutation | |
 | `SOLIDSERVER_PROTECTED_SUBNETS` | Comma-separated subnets that refuse mutation | |
@@ -180,7 +209,11 @@ An unset optional variable falls back to its default. A value that is set but
 malformed (an unknown transport or log level, a non-boolean `SOLIDSERVER_SSL_VERIFY`,
 a non-numeric or out-of-range `SOLIDSERVER_HTTP_PORT`, a non-absolute or over-long
 `SOLIDSERVER_SOCKET`) is rejected at startup with an error on stderr, so a typo
-cannot be silently ignored.
+cannot be silently ignored. The same holds for the tool policy: an unknown
+`SOLIDSERVER_ACCESS` level, an empty entry in `SOLIDSERVER_TOOLSETS` or
+`SOLIDSERVER_DISABLED_TOOLS` (`dns,,dhcp`, a trailing comma), a toolset or tool name
+that does not exist, and `SOLIDSERVER_READ_ONLY` contradicting `SOLIDSERVER_ACCESS`
+(`true` with `write` or `full`, `false` with `read`) all stop startup.
 
 ## Usage
 

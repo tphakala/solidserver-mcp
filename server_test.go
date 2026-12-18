@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,9 +12,26 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
+	"github.com/tphakala/solidserver-mcp/tools"
 )
+
+// newTestCatalog builds a tool catalog at the given access level over client.
+func newTestCatalog(t *testing.T, access policy.Access, client *services.APIClientWrapper) *tools.Catalog {
+	t.Helper()
+	c, err := tools.NewCatalog(&tools.CatalogOptions{
+		Access: access,
+		Client: client,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	return c
+}
 
 // newTestMux builds the HTTP mux with a throwaway client and a silent logger.
 func newTestMux(t *testing.T) *http.ServeMux {
@@ -22,7 +42,7 @@ func newTestMux(t *testing.T) *http.ServeMux {
 		t.Fatalf("NewSolidServerClient: %v", err)
 	}
 
-	return newHTTPMux(client, slog.New(slog.DiscardHandler), nil, TransportHTTP)
+	return newHTTPMux(client, slog.New(slog.DiscardHandler), newTestCatalog(t, policy.AccessFull, client), TransportHTTP)
 }
 
 // newFakeUpstreamClient returns a client wired to a TLS server that answers
@@ -174,7 +194,7 @@ func TestReadyEndpoint(t *testing.T) {
 	t.Run("ready endpoint with healthy mock upstream", func(t *testing.T) {
 		client := newFakeUpstreamClient(t)
 
-		mux := newHTTPMux(client, slog.New(slog.DiscardHandler), nil, TransportHTTP)
+		mux := newHTTPMux(client, slog.New(slog.DiscardHandler), newTestCatalog(t, policy.AccessFull, client), TransportHTTP)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ready", http.NoBody)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -206,12 +226,12 @@ func fencedBody(t *testing.T, res *mcp.CallToolResult) string {
 	return lines[2]
 }
 
-// TestMCPToolCallOverHTTP runs a tools/call through the real streamable HTTP
-// handler and buildServer, so tool registration, the fence middleware and the
-// SDK's HTTP layer are exercised together. The limit is written as 3.0 to cover
-// argument decoding of an integral number on the wire.
-func TestMCPToolCallOverHTTP(t *testing.T) {
-	mux := newHTTPMux(newFakeUpstreamClient(t), slog.New(slog.DiscardHandler), nil, TransportHTTP)
+// connectOverHTTP serves a catalog at the given access level through the real
+// streamable HTTP handler and returns a connected client session.
+func connectOverHTTP(t *testing.T, access policy.Access) *mcp.ClientSession {
+	t.Helper()
+	client := newFakeUpstreamClient(t)
+	mux := newHTTPMux(client, slog.New(slog.DiscardHandler), newTestCatalog(t, access, client), TransportHTTP)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -221,6 +241,15 @@ func TestMCPToolCallOverHTTP(t *testing.T) {
 		t.Fatalf("client.Connect: %v", err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// TestMCPToolCallOverHTTP runs a tools/call through the real streamable HTTP
+// handler and newMCPServer, so tool registration, the fence middleware and the
+// SDK's HTTP layer are exercised together. The limit is written as 3.0 to cover
+// argument decoding of an integral number on the wire.
+func TestMCPToolCallOverHTTP(t *testing.T) {
+	cs := connectOverHTTP(t, policy.AccessFull)
 
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      "solidserver_vlan_domain_list",
@@ -259,6 +288,114 @@ func TestMCPToolCallOverHTTP(t *testing.T) {
 		t.Fatal("expected an error result for a non-integer limit")
 	}
 	fencedBody(t, bad)
+}
+
+// TestMCPToolsFollowAccessOverHTTP pins that the per-request server factory
+// installs the catalog: at read access a client sees no write or delete tool and
+// cannot call one. A factory that built servers without Install would list every
+// tool and let the call through.
+func TestMCPToolsFollowAccessOverHTTP(t *testing.T) {
+	cs := connectOverHTTP(t, policy.AccessRead)
+
+	listed, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	names := make(map[string]bool, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		names[tool.Name] = true
+	}
+	if !names["solidserver_ip_list"] {
+		t.Error("read tool solidserver_ip_list is not listed at read access")
+	}
+	for _, hidden := range []string{"solidserver_ip_create", "solidserver_ip_delete"} {
+		if names[hidden] {
+			t.Errorf("%s is listed at read access", hidden)
+		}
+	}
+
+	_, err = cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "solidserver_ip_create",
+		Arguments: json.RawMessage(`{}`),
+	})
+	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || rpcErr.Code != jsonrpc.CodeInvalidParams {
+		t.Fatalf("calling a hidden tool: error = %v, want JSON-RPC code %d", err, jsonrpc.CodeInvalidParams)
+	}
+}
+
+// TestRunStartup pins the startup order: the client and the tool catalog are
+// built before any transport starts, so a missing credential or an invalid tool
+// policy fails run with nothing served. The http row uses a context that is already
+// cancelled, so the transport shuts down at once. The stdio row is left out: it
+// would read the test process's stdin.
+func TestRunStartup(t *testing.T) {
+	valid := func() *Config {
+		return &Config{
+			Transport:   TransportHTTP,
+			Host:        "solidserver.invalid",
+			TokenID:     "token-id",
+			TokenSecret: "token-secret",
+			HTTPHost:    "127.0.0.1",
+			HTTPPort:    0,
+			Access:      policy.AccessRead,
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{"missing credentials", func(c *Config) { c.TokenID = "" }, "creating solidserver client"},
+		{"unknown toolset", func(c *Config) { c.Toolsets = []string{"dnss"} }, "SOLIDSERVER_TOOLSETS"},
+		{"unknown disabled tool", func(c *Config) { c.DisabledTools = []string{"solidserver_nope"} }, "SOLIDSERVER_DISABLED_TOOLS"},
+		{"unset access level", func(c *Config) { c.Access = 0 }, "invalid tool policy"},
+		{"http transport stops on cancel", func(*Config) {}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid()
+			tt.mutate(cfg)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			err := run(ctx, cfg, slog.New(slog.DiscardHandler))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("run returned %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("run error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestRunLogsToolPolicy pins the startup log line an operator reads to see why a
+// tool is missing: the access level, the policy summary and the hidden tools.
+func TestRunLogsToolPolicy(t *testing.T) {
+	cfg := &Config{
+		Transport:   TransportHTTP,
+		Host:        "solidserver.invalid",
+		TokenID:     "token-id",
+		TokenSecret: "token-secret",
+		HTTPHost:    "127.0.0.1",
+		Access:      policy.AccessRead,
+		Toolsets:    []string{"dns"},
+	}
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, cfg, slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, want := range []string{`msg="tool policy"`, "access=read", "classes=read", "toolsets=dns", "exposed=", "solidserver_dns_record_create", "solidserver_ip_list"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("startup log lacks %q:\n%s", want, buf.String())
+		}
+	}
 }
 
 // The Unix socket transport end-to-end test lives in server_unix_test.go, which

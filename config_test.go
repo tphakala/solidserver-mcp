@@ -3,9 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tphakala/ruori/policy"
 )
 
 const testHost = "sds.example.com"
@@ -20,6 +23,9 @@ func TestLoadConfig_Valid(t *testing.T) {
 	t.Setenv(envSSLVerify, "false")
 	t.Setenv(envHTTPPort, "9090")
 	t.Setenv(envReadOnly, "true")
+	t.Setenv(envAccess, "")
+	t.Setenv(envToolsets, " DNS , ipam")
+	t.Setenv(envDisabledTools, "solidserver_ip_delete, solidserver_dns_zone_delete")
 	t.Setenv(envProtectedSpaces, "prod-space, corp-space")
 	t.Setenv(envProtectedZones, "corp.internal, prod.example.com")
 	t.Setenv(envProtectedSubnets, "10.0.0.0/8, 192.168.1.0/24")
@@ -64,8 +70,14 @@ func assertBasicConfig(t *testing.T, cfg *Config) {
 
 func assertProtectedConfig(t *testing.T, cfg *Config) {
 	t.Helper()
-	if !cfg.ReadOnly {
-		t.Errorf("expected ReadOnly true, got %v", cfg.ReadOnly)
+	if cfg.Access != policy.AccessRead {
+		t.Errorf("expected Access read from READ_ONLY=true, got %v", cfg.Access)
+	}
+	if !slices.Equal(cfg.Toolsets, []string{"dns", "ipam"}) {
+		t.Errorf("expected Toolsets [dns ipam] (lower-cased, trimmed), got %v", cfg.Toolsets)
+	}
+	if !slices.Equal(cfg.DisabledTools, []string{"solidserver_ip_delete", "solidserver_dns_zone_delete"}) {
+		t.Errorf("unexpected DisabledTools %v", cfg.DisabledTools)
 	}
 	if len(cfg.ProtectedSpaces) != 2 || cfg.ProtectedSpaces[0] != "prod-space" || cfg.ProtectedSpaces[1] != "corp-space" {
 		t.Errorf("expected ProtectedSpaces [prod-space corp-space], got %v", cfg.ProtectedSpaces)
@@ -94,6 +106,18 @@ func assertResilienceConfig(t *testing.T, cfg *Config) {
 	}
 }
 
+// assertDefaultPolicy checks an environment that sets no policy variable keeps
+// every tool: full access, all toolsets, nothing disabled.
+func assertDefaultPolicy(t *testing.T, cfg *Config) {
+	t.Helper()
+	if cfg.Access != policy.AccessFull {
+		t.Errorf("expected default Access full, got %v", cfg.Access)
+	}
+	if cfg.Toolsets != nil || cfg.DisabledTools != nil {
+		t.Errorf("expected nil Toolsets and DisabledTools, got %v and %v", cfg.Toolsets, cfg.DisabledTools)
+	}
+}
+
 func TestLoadConfig_Defaults(t *testing.T) {
 	t.Setenv(envHost, testHost)
 	t.Setenv(envTokenID, "token-id")
@@ -105,6 +129,9 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	t.Setenv(envSSLVerify, "")
 	t.Setenv(envHTTPPort, "")
 	t.Setenv(envReadOnly, "")
+	t.Setenv(envAccess, "")
+	t.Setenv(envToolsets, "")
+	t.Setenv(envDisabledTools, "")
 	t.Setenv(envProtectedSpaces, "")
 	t.Setenv(envProtectedZones, "")
 	t.Setenv(envProtectedSubnets, "")
@@ -135,9 +162,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	if cfg.HTTPPort != defaultHTTPPort {
 		t.Errorf("expected default HTTPPort %d, got %d", defaultHTTPPort, cfg.HTTPPort)
 	}
-	if cfg.ReadOnly {
-		t.Errorf("expected default ReadOnly false, got %v", cfg.ReadOnly)
-	}
+	assertDefaultPolicy(t, &cfg)
 	if len(cfg.ProtectedSpaces) != 0 {
 		t.Errorf("expected empty ProtectedSpaces, got %v", cfg.ProtectedSpaces)
 	}
@@ -239,6 +264,9 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 		{"unknown log level", envLogLevel, "trace", `invalid SOLIDSERVER_LOG_LEVEL "trace": expected "debug", "info", "warn" or "error"`},
 		{"non-boolean ssl verify", envSSLVerify, "fasle", `invalid SOLIDSERVER_SSL_VERIFY "fasle": expected a boolean`},
 		{"non-boolean read only", envReadOnly, "notabool", `invalid SOLIDSERVER_READ_ONLY "notabool": expected a boolean`},
+		{"unknown access level", envAccess, "admin", `invalid SOLIDSERVER_ACCESS "admin": expected read, write or full`},
+		{"empty toolset entry", envToolsets, "dns,,dhcp", `invalid SOLIDSERVER_TOOLSETS "dns,,dhcp": empty entry`},
+		{"trailing comma in disabled tools", envDisabledTools, "solidserver_ip_delete,", `invalid SOLIDSERVER_DISABLED_TOOLS "solidserver_ip_delete,": empty entry`},
 		{"non-boolean log redact", envLogRedactPII, "notabool", `invalid SOLIDSERVER_LOG_REDACT_PII "notabool": expected a boolean`},
 		{"invalid http timeout", envHTTPTimeout, "invalid", `invalid SOLIDSERVER_HTTP_TIMEOUT "invalid": expected a positive duration (e.g. 30s, 1m)`},
 		{"zero http timeout", envHTTPTimeout, "0s", `invalid SOLIDSERVER_HTTP_TIMEOUT "0s": expected a positive duration (e.g. 30s, 1m)`},
@@ -258,7 +286,7 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 			t.Setenv(envTokenSecret, "token-secret")
 			for _, optional := range []string{
 				envTransport, envLogLevel, envHTTPHost, envSSLVerify, envHTTPPort,
-				envReadOnly, envProtectedSpaces, envProtectedZones, envProtectedSubnets,
+				envReadOnly, envAccess, envToolsets, envDisabledTools, envProtectedSpaces, envProtectedZones, envProtectedSubnets,
 				envHTTPTimeout, envMaxRetries, envRateLimit, envLogRedactPII,
 				envTokenIDFile, envTokenSecretFile,
 			} {
@@ -274,6 +302,66 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 				t.Errorf("expected error %q, got %q", tt.wantErr, err.Error())
 			}
 		})
+	}
+}
+
+// TestLoadConfig_Access pins how SOLIDSERVER_ACCESS and the SOLIDSERVER_READ_ONLY
+// alias resolve. The explicit READ_ONLY=false rows catch a bool that cannot tell
+// unset from false: READ_ONLY=false next to ACCESS=read must conflict.
+func TestLoadConfig_Access(t *testing.T) {
+	tests := []struct {
+		name     string
+		access   string
+		readOnly string
+		want     policy.Access
+		wantErr  []string
+	}{
+		{name: "unset is full", want: policy.AccessFull},
+		{name: "read", access: "read", want: policy.AccessRead},
+		{name: "write", access: "write", want: policy.AccessWrite},
+		{name: "padded and upper-cased", access: " FULL ", want: policy.AccessFull},
+		{name: "read only true", readOnly: "true", want: policy.AccessRead},
+		{name: "read only false alone is full", readOnly: "false", want: policy.AccessFull},
+		{name: "read only true agrees with read", access: "read", readOnly: "true", want: policy.AccessRead},
+		{name: "read only false agrees with full", access: "full", readOnly: "false", want: policy.AccessFull},
+		{name: "write conflicts with read only true", access: "write", readOnly: "true", wantErr: []string{envAccess, envReadOnly, "conflict"}},
+		{name: "full conflicts with read only true", access: "full", readOnly: "true", wantErr: []string{envAccess, envReadOnly, "conflict"}},
+		{name: "read conflicts with read only false", access: "read", readOnly: "false", wantErr: []string{envAccess, envReadOnly, "conflict"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(envHost, testHost)
+			t.Setenv(envTokenID, "token-id")
+			t.Setenv(envTokenSecret, "token-secret")
+			t.Setenv(envTokenIDFile, "")
+			t.Setenv(envTokenSecretFile, "")
+			t.Setenv(envAccess, tt.access)
+			t.Setenv(envReadOnly, tt.readOnly)
+
+			cfg, err := LoadConfig()
+			if len(tt.wantErr) > 0 {
+				assertErrorMentions(t, err, tt.wantErr)
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Access != tt.want {
+				t.Errorf("Access = %v, want %v", cfg.Access, tt.want)
+			}
+		})
+	}
+}
+
+func assertErrorMentions(t *testing.T, err error, parts []string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected an error mentioning %v, got nil", parts)
+	}
+	for _, part := range parts {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not contain %q", err, part)
+		}
 	}
 }
 

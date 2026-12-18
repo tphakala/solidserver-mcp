@@ -13,6 +13,7 @@ import (
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -90,9 +91,9 @@ type IPUpdateOut struct {
 type IPFindFreeOut = ListOutput[sdsclient.DataInnerIpamAddressData]
 type IPListOut = ListOutput[sdsclient.DataInnerIpamAddressData]
 
-// RegisterIPAMTools registers IP management tools.
-func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	mcp.AddTool(s, &mcp.Tool{
+// registerIPAMTools registers IP management tools.
+func registerIPAMTools(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_ip_create",
 		Title:       "Allocate an IP address",
 		Annotations: additiveTool("Allocate an IP address"),
@@ -108,7 +109,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"and is released only by solidserver_ip_delete. Returns the allocated address as JSON.",
 	}, ipCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_ip_delete",
 		Title:       "Release an IP address",
 		Annotations: destructiveTool("Release an IP address"),
@@ -120,7 +121,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"confirmation message.",
 	}, ipDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_ip_update",
 		Title:       "Update an IP address",
 		Annotations: additiveTool("Update an IP address"),
@@ -132,7 +133,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"allocate a new address rather than change one. Returns the updated address as JSON.",
 	}, ipUpdateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_ip_find_free",
 		Title:       "Find free IP address ranges",
 		Annotations: readOnlyTool("Find free IP address ranges"),
@@ -143,7 +144,7 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 			"taken. Returns the free address ranges as JSON.",
 	}, ipFindFreeHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_ip_list",
 		Title:       "List IP addresses",
 		Annotations: readOnlyTool("List IP addresses"),
@@ -156,9 +157,6 @@ func RegisterIPAMTools(s *mcp.Server, client *services.APIClientWrapper, logger 
 }
 
 func checkIPCreateGuardrails(g *Guardrails, space, subnet, hostaddr string) error {
-	if err := g.CheckReadOnly(); err != nil {
-		return err
-	}
 	if err := g.CheckProtectedSpace(space); err != nil {
 		return err
 	}
@@ -424,9 +422,6 @@ func ipCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *
 
 func ipDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -554,9 +549,6 @@ func buildIPAddressEditInput(in *IPUpdateInput) sdsclient.IpamAddressEditInput {
 
 func ipUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[IPUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in IPUpdateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedSpace(in.Space); err != nil {
 			return errorResult("%v", err), nil, nil
 		}

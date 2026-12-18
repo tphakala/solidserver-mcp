@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tphakala/ruori/policy"
 )
 
 // waitForSocket polls until path exists as a socket or the deadline passes.
@@ -48,11 +50,12 @@ func TestRunUnixTransport(t *testing.T) {
 		TokenID:     "token-id",
 		TokenSecret: "token-secret",
 		SocketPath:  sock,
+		Access:      policy.AccessFull,
 	}
 
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
-	go func() { errCh <- runUnix(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	go func() { errCh <- run(ctx, cfg, slog.New(slog.DiscardHandler)) }()
 
 	waitForSocket(t, sock)
 
@@ -98,10 +101,10 @@ func TestRunUnixTransport(t *testing.T) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Fatalf("runUnix returned error: %v", err)
+			t.Fatalf("run returned error: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("runUnix did not return after context cancel")
+		t.Fatal("run did not return after context cancel")
 	}
 
 	if _, err := os.Stat(sock); !os.IsNotExist(err) {

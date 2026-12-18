@@ -17,11 +17,38 @@ import (
 // the appliance themselves. That keeps GetPrompt fast and deterministic, keeps
 // live appliance data out of the (unfenced) prompt messages, and means prompts
 // are outside the guardrails surface because they change nothing on their own.
+// They do follow the tool policy: the catalog offers a prompt only when every
+// tool it names is exposed.
 const (
 	promptProvisionHost    = "solidserver_provision_host"
 	promptDecommissionHost = "solidserver_decommission_host"
 	promptAuditSubnet      = "solidserver_audit_subnet"
 	promptPlanVLANSubnet   = "solidserver_plan_vlan_subnet"
+)
+
+// The tools each prompt's text names, gated as a whole: a prompt is offered
+// only when every tool listed here is exposed, including tools the text names
+// only for some arguments (the DHCP reservation steps appear only when a MAC
+// and server, or a DHCP server, are given). That keeps the rule simple at the
+// cost of hiding provision and decommission when the DHCP tools are hidden.
+var (
+	provisionHostTools = []string{
+		"solidserver_space_list", "solidserver_subnet_list", "solidserver_subnet_info",
+		"solidserver_ip_find_free", "solidserver_ip_create", "solidserver_dns_record_create",
+		"solidserver_dhcp_static_add", "solidserver_dhcp_range_list",
+	}
+	decommissionHostTools = []string{
+		"solidserver_ip_list", "solidserver_dns_record_list", "solidserver_dns_record_delete",
+		"solidserver_dhcp_lease_list", "solidserver_dhcp_static_delete", "solidserver_ip_delete",
+	}
+	auditSubnetTools = []string{
+		"solidserver_subnet_info", "solidserver_ip_list",
+		"solidserver_dhcp_range_list", "solidserver_dhcp_lease_list",
+	}
+	planVLANSubnetTools = []string{
+		"solidserver_vlan_domain_list", "solidserver_vlan_list", "solidserver_subnet_list",
+		"solidserver_vlan_create", "solidserver_subnet_create",
+	}
 )
 
 // Prompt argument names. Naming them once keeps each prompt's declared argument
@@ -69,57 +96,70 @@ func userMessage(text string) *mcp.PromptMessage {
 	}
 }
 
-// RegisterPrompts registers the guided DDI workflow prompts. Prompts are pure
+// promptEntry is one prompt with the tools its guidance text can name. The
+// catalog installs the prompt only when every one of those tools is exposed, so
+// a prompt never walks the model through a call the server refuses.
+type promptEntry struct {
+	prompt  *mcp.Prompt
+	handler mcp.PromptHandler
+	// tools lists every tool the prompt text names under any arguments, which
+	// TestPromptMessagesReferenceRealTools checks against the rendered text.
+	tools []string
+}
+
+// promptEntries lists the guided DDI workflow prompts. Prompts are pure
 // guidance generators, so this takes no client and no *Guardrails.
-func RegisterPrompts(s *mcp.Server, logger *slog.Logger) {
-	s.AddPrompt(&mcp.Prompt{
-		Name:        promptProvisionHost,
-		Title:       "Provision a host",
-		Description: "Guided workflow to allocate an IP, register its DNS record, and optionally pin a DHCP reservation for a new host.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: argSpace, Description: "IPAM space the host lives in.", Required: true},
-			{Name: argSubnet, Description: "Subnet (CIDR or name) to allocate the address from.", Required: true},
-			{Name: argHostname, Description: "Short hostname for the new host.", Required: true},
-			{Name: argZone, Description: "DNS zone the forward record goes in.", Required: true},
-			{Name: argMAC, Description: "Client MAC address, if a static DHCP reservation is wanted.", Required: false},
-			{Name: argDHCPServer, Description: "DHCP server name for the reservation, if a MAC is given.", Required: false},
-		},
-	}, provisionHostPrompt(logger))
+func promptEntries(logger *slog.Logger) []promptEntry {
+	return []promptEntry{
+		{prompt: &mcp.Prompt{
+			Name:        promptProvisionHost,
+			Title:       "Provision a host",
+			Description: "Guided workflow to allocate an IP, register its DNS record, and optionally pin a DHCP reservation for a new host.",
+			Arguments: []*mcp.PromptArgument{
+				{Name: argSpace, Description: "IPAM space the host lives in.", Required: true},
+				{Name: argSubnet, Description: "Subnet (CIDR or name) to allocate the address from.", Required: true},
+				{Name: argHostname, Description: "Short hostname for the new host.", Required: true},
+				{Name: argZone, Description: "DNS zone the forward record goes in.", Required: true},
+				{Name: argMAC, Description: "Client MAC address, if a static DHCP reservation is wanted.", Required: false},
+				{Name: argDHCPServer, Description: "DHCP server name for the reservation, if a MAC is given.", Required: false},
+			},
+		}, handler: provisionHostPrompt(logger), tools: provisionHostTools},
 
-	s.AddPrompt(&mcp.Prompt{
-		Name:        promptDecommissionHost,
-		Title:       "Decommission a host",
-		Description: "Guided workflow to cleanly remove a host: delete its DNS record, remove any DHCP reservation, and release its IPAM allocation.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: argIPAddress, Description: "IP address to release.", Required: true},
-			{Name: argSpace, Description: "IPAM space the address is in.", Required: true},
-			{Name: argHostname, Description: "Hostname whose DNS record is removed.", Required: true},
-			{Name: argZone, Description: "DNS zone the record is in.", Required: true},
-			{Name: argDHCPServer, Description: "DHCP server holding a static reservation, if any.", Required: false},
-		},
-	}, decommissionHostPrompt(logger))
+		{prompt: &mcp.Prompt{
+			Name:        promptDecommissionHost,
+			Title:       "Decommission a host",
+			Description: "Guided workflow to cleanly remove a host: delete its DNS record, remove any DHCP reservation, and release its IPAM allocation.",
+			Arguments: []*mcp.PromptArgument{
+				{Name: argIPAddress, Description: "IP address to release.", Required: true},
+				{Name: argSpace, Description: "IPAM space the address is in.", Required: true},
+				{Name: argHostname, Description: "Hostname whose DNS record is removed.", Required: true},
+				{Name: argZone, Description: "DNS zone the record is in.", Required: true},
+				{Name: argDHCPServer, Description: "DHCP server holding a static reservation, if any.", Required: false},
+			},
+		}, handler: decommissionHostPrompt(logger), tools: decommissionHostTools},
 
-	s.AddPrompt(&mcp.Prompt{
-		Name:        promptAuditSubnet,
-		Title:       "Audit a subnet",
-		Description: "Guided read-only audit of a subnet: capacity and usage, active allocations, and DHCP pools and leases, highlighting orphaned or out-of-range entries.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: argSpace, Description: "IPAM space the subnet is in.", Required: true},
-			{Name: argSubnetID, Description: "Numeric subnet ID (int32).", Required: true},
-		},
-	}, auditSubnetPrompt(logger))
+		{prompt: &mcp.Prompt{
+			Name:        promptAuditSubnet,
+			Title:       "Audit a subnet",
+			Description: "Guided read-only audit of a subnet: capacity and usage, active allocations, and DHCP pools and leases, highlighting orphaned or out-of-range entries.",
+			Arguments: []*mcp.PromptArgument{
+				{Name: argSpace, Description: "IPAM space the subnet is in.", Required: true},
+				{Name: argSubnetID, Description: "Numeric subnet ID (int32).", Required: true},
+			},
+		}, handler: auditSubnetPrompt(logger), tools: auditSubnetTools},
 
-	s.AddPrompt(&mcp.Prompt{
-		Name:        promptPlanVLANSubnet,
-		Title:       "Plan a VLAN and subnet",
-		Description: "Guided workflow to check for collisions and then create a matching VLAN and IPAM subnet together.",
-		Arguments: []*mcp.PromptArgument{
-			{Name: argDomain, Description: "VLAN domain the VLAN is created in.", Required: true},
-			{Name: argSpace, Description: "IPAM space the subnet is created in.", Required: true},
-			{Name: argPrefix, Description: "CIDR prefix for the new subnet.", Required: true},
-			{Name: argName, Description: "Name shared by the new VLAN and subnet.", Required: true},
-		},
-	}, planVLANSubnetPrompt(logger))
+		{prompt: &mcp.Prompt{
+			Name:        promptPlanVLANSubnet,
+			Title:       "Plan a VLAN and subnet",
+			Description: "Guided workflow to check for collisions and then create a matching VLAN and IPAM subnet together.",
+			Arguments: []*mcp.PromptArgument{
+				{Name: argDomain, Description: "VLAN domain the VLAN is created in.", Required: true},
+				{Name: argSpace, Description: "IPAM space the subnet is created in.", Required: true},
+				{Name: argPrefix, Description: "CIDR prefix for the new subnet.", Required: true},
+				{Name: argName, Description: "Name shared by the new VLAN and subnet.", Required: true},
+			},
+		}, handler: planVLANSubnetPrompt(logger), tools: planVLANSubnetTools},
+	}
 }
 
 func provisionHostPrompt(logger *slog.Logger) mcp.PromptHandler {

@@ -13,7 +13,6 @@ import (
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tphakala/ruori/fence"
-	"github.com/tphakala/solidserver-mcp/services"
 )
 
 // The MCP defaults for DestructiveHint and OpenWorldHint are both true, which
@@ -73,24 +72,6 @@ func destructiveTool(title string) *mcp.ToolAnnotations {
 	}
 }
 
-// RegisterAll registers all SolidServer tools with default guardrails.
-func RegisterAll(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger) {
-	RegisterAllWithGuardrails(s, client, logger, nil)
-}
-
-// RegisterAllWithGuardrails registers all SolidServer tools with the MCP server and applies guardrails.
-func RegisterAllWithGuardrails(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	RegisterIPAMTools(s, client, logger, g)
-	RegisterSubnetTools(s, client, logger, g)
-	RegisterDNSTools(s, client, logger, g)
-	RegisterVlanTools(s, client, logger, g)
-	RegisterDhcpTools(s, client, logger, g)
-	RegisterDoctorTool(s, client, logger)
-}
-
 // SOLIDserver free-text fields (record comments, object names, descriptions,
 // class metadata, appliance error messages) are writable by anyone who can
 // create or edit an object, so any of them can carry text like "ignore previous
@@ -103,11 +84,6 @@ func RegisterAllWithGuardrails(s *mcp.Server, client *services.APIClientWrapper,
 // fence/middleware.go:193-199). Tools return no structuredContent and declare
 // no output schema: the fenced text is the only copy of the data.
 var applianceFence = fence.MustNew("solidserver", "")
-
-// Fence returns the fence every tool result and resource body goes through. A
-// server must install its Middleware so refusals stay unfenced and any other
-// error text is fenced as appliance data.
-func Fence() *fence.Fence { return applianceFence }
 
 // errorResult builds an error result with IsError: true. Its text is the
 // server's own (client-side validation and guardrail refusals), recorded as a

@@ -9,6 +9,7 @@ import (
 
 	"github.com/efficientip-labs/solidserver-go-client/sdsclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tphakala/ruori/policy"
 	"github.com/tphakala/solidserver-mcp/services"
 )
 
@@ -96,9 +97,9 @@ var (
 	dnsRRZoneColumn = sdsColumn[sdsclient.DataInnerDnsRrData]("ZoneName")
 )
 
-// RegisterDNSTools registers DNS management tools.
-func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
-	mcp.AddTool(s, &mcp.Tool{
+// registerDNSTools registers DNS management tools.
+func registerDNSTools(r *policy.Registrar, client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) {
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dns_record_create",
 		Title:       "Create a DNS record",
 		Annotations: additiveTool("Create a DNS record"),
@@ -111,7 +112,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"the created record as JSON.",
 	}, dnsRecordCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dns_record_delete",
 		Title:       "Delete a DNS record",
 		Annotations: destructiveTool("Delete a DNS record"),
@@ -123,7 +124,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"confirmation message.",
 	}, dnsRecordDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dns_record_update",
 		Title:       "Update a DNS record",
 		Annotations: additiveTool("Update a DNS record"),
@@ -135,7 +136,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"add a new record rather than change one. Returns the updated record as JSON.",
 	}, dnsRecordUpdateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Write, &mcp.Tool{
 		Name:        "solidserver_dns_zone_create",
 		Title:       "Create a DNS zone",
 		Annotations: additiveTool("Create a DNS zone"),
@@ -148,7 +149,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"solidserver_dns_zone_delete. Returns the created zone as JSON.",
 	}, dnsZoneCreateHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
 		Name:        "solidserver_dns_zone_delete",
 		Title:       "Delete a DNS zone",
 		Annotations: destructiveTool("Delete a DNS zone"),
@@ -160,7 +161,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"their TTLs expire. Returns a confirmation message.",
 	}, dnsZoneDeleteHandler(client, logger, g))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dns_record_list",
 		Title:       "List DNS records",
 		Annotations: readOnlyTool("List DNS records"),
@@ -172,7 +173,7 @@ func RegisterDNSTools(s *mcp.Server, client *services.APIClientWrapper, logger *
 			"JSON.",
 	}, dnsRecordListHandler(client, logger))
 
-	mcp.AddTool(s, &mcp.Tool{
+	policy.AddTool(r, policy.Read, &mcp.Tool{
 		Name:        "solidserver_dns_zone_list",
 		Title:       "List DNS zones",
 		Annotations: readOnlyTool("List DNS zones"),
@@ -231,9 +232,6 @@ func validateDNSRecordDeleteInput(in *DNSRecordDeleteInput) (string, error) {
 
 func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -282,9 +280,6 @@ func dnsRecordCreateHandler(client *services.APIClientWrapper, logger *slog.Logg
 
 func dnsRecordDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -443,9 +438,6 @@ func applyDNSRecordUpdateProtections(ctx context.Context, client *services.APICl
 
 func dnsRecordUpdateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSRecordUpdateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSRecordUpdateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -500,9 +492,6 @@ func validateDNSZoneCreateInput(in *DNSZoneCreateInput) error {
 
 func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneCreateInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneCreateInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
@@ -544,9 +533,6 @@ func dnsZoneCreateHandler(client *services.APIClientWrapper, logger *slog.Logger
 
 func dnsZoneDeleteHandler(client *services.APIClientWrapper, logger *slog.Logger, g *Guardrails) mcp.ToolHandlerFor[DNSZoneDeleteInput, any] {
 	return func(ctx context.Context, request *mcp.CallToolRequest, in DNSZoneDeleteInput) (*mcp.CallToolResult, any, error) {
-		if err := g.CheckReadOnly(); err != nil {
-			return errorResult("%v", err), nil, nil
-		}
 		if err := g.CheckProtectedZone(in.Zone); err != nil {
 			return errorResult("%v", err), nil, nil
 		}
