@@ -305,3 +305,31 @@ func TestNoToolDeclaresOutputSchema(t *testing.T) {
 		})
 	}
 }
+
+// TestListToolLimitsAdviseSmallerLimitWhenTruncated pins the recovery hint the
+// README promises: a fenced body over the cap is replaced by a truncation
+// marker, and the model learns from the tool's limit description to ask for a
+// smaller page. Every *_list tool and ip_find_free must be among the tools
+// checked, so a schema change cannot leave the loop with nothing to compare.
+func TestListToolLimitsAdviseSmallerLimitWhenTruncated(t *testing.T) {
+	const hint = "If a result is cut off (truncated is true), repeat the call with a smaller limit."
+	checked := map[string]bool{}
+	for _, tool := range listRegisteredTools(t) {
+		schema, _ := tool.InputSchema.(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		limit, ok := props["limit"].(map[string]any)
+		if !ok {
+			continue
+		}
+		checked[tool.Name] = true
+		if desc, _ := limit["description"].(string); !strings.Contains(desc, hint) {
+			t.Errorf("tool %q: limit description lacks the truncation hint: %q", tool.Name, desc)
+		}
+	}
+	for _, tool := range listRegisteredTools(t) {
+		isList := strings.HasSuffix(tool.Name, "_list") || tool.Name == "solidserver_ip_find_free"
+		if isList && !checked[tool.Name] {
+			t.Errorf("list tool %q has no limit parameter to check", tool.Name)
+		}
+	}
+}

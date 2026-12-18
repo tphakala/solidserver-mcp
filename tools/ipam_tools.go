@@ -56,7 +56,7 @@ type IPDeleteInput struct {
 type IPFindFreeInput struct {
 	Space  string `json:"space" jsonschema:"The name of the space."`
 	Subnet string `json:"subnet" jsonschema:"The network address of the subnet, its first address (e.g. 10.0.0.0). Any other address matches no subnet and returns no rows. IPv4 only; IPv6 subnets are not supported."`
-	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses: address_hostaddr, when set, is taken as the address to allocate; free_start_address_addr and free_end_address_addr give the run bounds in hexadecimal, and free_scope_size the run length."`
+	Limit  int32  `json:"limit,omitempty" jsonschema:"Maximum number of free rows to return (default 10). Each row is a run of free addresses: address_hostaddr, when set, is taken as the address to allocate; free_start_address_addr and free_end_address_addr give the run bounds in hexadecimal, and free_scope_size the run length. If a result is cut off (truncated is true), repeat the call with a smaller limit."`
 	Offset int32  `json:"offset,omitempty" jsonschema:"Offset for pagination."`
 }
 
