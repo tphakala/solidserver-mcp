@@ -23,7 +23,7 @@ const (
 	// resourceMIMEType is text/plain, not application/json, because the body is
 	// the untrusted-data envelope (a note and markers wrapping compact JSON), not
 	// raw JSON. Unwrapping the fence yields valid JSON; the format is documented
-	// at ruori v0.1.1 fence/fence.go:4-12.
+	// at ruori v0.4.0 fence/fence.go:4-14.
 	resourceMIMEType = "text/plain; charset=utf-8"
 
 	// resourceListLimit requests as complete a snapshot as the tool ceiling
@@ -65,7 +65,7 @@ func contentText(res *mcp.CallToolResult) string {
 // resource read. Every failure, a non-nil handler error, a nil result, or the
 // tool's own IsError path whose text is the fenced appliance error, collapses
 // to ONE generic error. The error is a fence.Refuse, which the fence middleware
-// leaves unfenced (ruori v0.1.1 fence/middleware.go:125-141, 178-190). The wire
+// leaves unfenced (ruori v0.4.0 fence/middleware.go:170-180, 208-226). The wire
 // code stays -32603, which TestReadResourceApplianceError pins. The
 // attacker-controllable appliance errmsg must never reach the error through any
 // path; the tool handler already logged the detail. Routing the handler error through

@@ -112,7 +112,7 @@ jobs:
           git diff --exit-code -- go.mod go.sum
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           # The same file feeds `task go:lint`, so local and CI lint run the
           # same version.
