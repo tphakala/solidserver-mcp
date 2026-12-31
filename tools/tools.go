@@ -80,8 +80,8 @@ func destructiveTool(title string) *mcp.ToolAnnotations {
 // which wraps it in an untrusted-data envelope. The server's own text
 // (validation and guardrail refusals) is recorded as a fence.Refuse error by
 // errorResult, so the fence middleware leaves it unfenced and a safety refusal
-// is never labeled as ignorable appliance data (ruori v0.1.1
-// fence/middleware.go:193-199). Tools return no structuredContent and declare
+// is never labeled as ignorable appliance data (ruori v0.4.0
+// fence/middleware.go:295-299). Tools return no structuredContent and declare
 // no output schema: the fenced text is the only copy of the data.
 var applianceFence = fence.MustNew("solidserver", "")
 
